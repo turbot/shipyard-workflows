@@ -214,7 +214,7 @@ jobs:
             echo 'The record names no release run: the gate says HOLD.'
             exit 0
           fi
-          if ! gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name results --dir "$RUNNER_TEMP/results"; then
+          if ! node shipyard/bin/shipyard run-artifact --run "$RUN" --name results --dir "$RUNNER_TEMP/results"; then
             echo "::warning title=Release gate::the artifact 'results' of run $RUN could not be downloaded: the gate says why"
           fi
 

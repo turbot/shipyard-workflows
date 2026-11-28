@@ -197,7 +197,7 @@ A version whose release PR merged and whose ship run on the merge failed was nev
 
 ## The workflows
 
-`workflows/cut.yml` runs `facts` (after the Go library's tool install above, for a go-library), `lint-prep` and `cut` in order, and uploads the four files as the artifact `release-pr`; a step that fails stops the job, so a prep file made for another range, or one that fails the lint, never reaches the cut, and the cut passes `--within` the commit the run started from (a light cut: the working branch's tip the job fetched). `workflows/record.yml` runs `record`, which commits nothing, and then `record --update`. Both are published to `turbot/shipyard-workflows` and called by pinned commit: the README says how.
+`workflows/cut.yml` runs `facts` (after the Go library's tool install above, for a go-library), `lint-prep` and `cut` in order, and uploads the four files as the artifact `release-pr`; a step that fails stops the job, so a prep file made for another range, or one that fails the lint, never reaches the cut, and the cut passes `--within` the commit the run started from (a light cut: the working branch's tip the job fetched). `workflows/record.yml` runs `record`, which commits nothing, and then `record --update`. Both are published to `turbot/shipyard-workflows` and called by pinned commit: the README says how. The cut reads its prep file from the `prep` artifact of the run `prep-run` names with `shipyard run-artifact`, which takes the one made last when the run holds several of the name and downloads it by its id; [the record's doc](release-record.md#after-a-review---review) has the rule.
 
 ## The version `publish` tags
 

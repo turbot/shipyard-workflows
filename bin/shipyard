@@ -39,6 +39,7 @@ const STEPS = {
   kind: () => require('../lib/kind-command'),
   schedule: () => require('../lib/schedule-command'),
   'prepare-again': () => require('../lib/prepare-again-command'),
+  'run-artifact': () => require('../lib/run-artifact-command'),
 };
 
 async function main(argv) {

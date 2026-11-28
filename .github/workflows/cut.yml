@@ -235,7 +235,7 @@ jobs:
                 exit 1
               fi
             fi
-            gh run download "$PREP_RUN" --repo "$GITHUB_REPOSITORY" --name prep --dir "$RUNNER_TEMP/prep-download"
+            node shipyard/bin/shipyard run-artifact --run "$PREP_RUN" --name prep --dir "$RUNNER_TEMP/prep-download"
             [[ -f "$RUNNER_TEMP/prep-download/prep.json" ]] || { echo "::error title=Cut::the artifact 'prep' of run $PREP_RUN holds no prep.json"; exit 1; }
             mv "$RUNNER_TEMP/prep-download/prep.json" "$RUNNER_TEMP/release/prep.json"
           else

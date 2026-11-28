@@ -264,19 +264,21 @@ jobs:
       # A release prepared again reads the results of the release run the old page named, as a review does: an artifact that has
       # expired downloads nothing, and the record then writes HOLD and says why, so a failed download is a warning. The cut's
       # artifact `prepared-again` of this run is read again here, for the record to check the head against and answer the request.
+      # A run that was run again holds an artifact of the name for each attempt: `shipyard run-artifact` takes the one made last
+      # (lib/run-artifact.js), by its id, and never an older attempt's.
       - name: Get the results
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$PREPARED_AGAIN" == true ]]; then
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name prepared-again --dir "$RUNNER_TEMP/prepared-again"
-            if ! gh run download "$RESULTS_RUN" --repo "$GITHUB_REPOSITORY" --name results --dir "$RUNNER_TEMP/results"; then
+            node shipyard/bin/shipyard run-artifact --run "$GITHUB_RUN_ID" --name prepared-again --dir "$RUNNER_TEMP/prepared-again"
+            if ! node shipyard/bin/shipyard run-artifact --run "$RESULTS_RUN" --name results --dir "$RUNNER_TEMP/results"; then
               echo "::warning title=Record::the artifact 'results' of run $RESULTS_RUN could not be downloaded: the record says why"
             fi
             exit 0
           fi
-          gh run download "$RESULTS_RUN" --repo "$GITHUB_REPOSITORY" --name results --dir "$RUNNER_TEMP/results"
+          node shipyard/bin/shipyard run-artifact --run "$RESULTS_RUN" --name results --dir "$RUNNER_TEMP/results"
           [[ -f "$RUNNER_TEMP/results/results.json" ]] || { echo "::error title=Record::the artifact 'results' of run $RESULTS_RUN holds no results.json"; exit 1; }
 
       # The first pass reads the candidate and makes the PR a draft; the body is not written yet.
@@ -894,7 +896,7 @@ jobs:
             echo 'The record names no release run: the review reads the evidence the head holds, if any.'
             exit 0
           fi
-          if ! gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name results --dir "$RUNNER_TEMP/results"; then
+          if ! node shipyard/bin/shipyard run-artifact --run "$RUN" --name results --dir "$RUNNER_TEMP/results"; then
             echo "::warning title=Record::the artifact 'results' of run $RUN could not be downloaded: the record says why"
           fi
 
@@ -955,30 +957,6 @@ jobs:
           fail() { echo "::error title=Record::$1"; exit 2; }
           [[ -z "$PR" || "$PR" =~ ^[1-9][0-9]*$ ]] || fail 'pr must be the release PR'"'"'s number, or empty for the cut'"'"'s'
 
-      # The PR the cut prepared again, from its artifact: the cut's outputs may not reach a caller when the cut failed (a refusal),
-      # so the router can give none. A `pr` it gives must be the artifact's.
-      - name: Get the prepared-again outcome
-        id: again
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pr }}
-        run: |
-          fail() { echo "::error title=Record::$1"; exit 2; }
-          found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=prepared-again&per_page=100" \
-            --jq '[.artifacts[] | select(.name == "prepared-again" and .expired != true)] | length') \
-            || fail "could not read the artifacts of run $GITHUB_RUN_ID"
-          [[ "$found" =~ ^[0-9]+$ ]] || fail "GitHub did not say which artifacts run $GITHUB_RUN_ID has"
-          if (( found == 0 )); then
-            echo "The cut of run $GITHUB_RUN_ID prepared no release PR again (it uploaded no prepared-again artifact): there is no page to put on a PR."
-            exit 0
-          fi
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name prepared-again --dir "$RUNNER_TEMP/prepared-again"
-          pr=$(jq -r '.pr // empty' "$RUNNER_TEMP/prepared-again/prepared-again.json") || fail 'prepared-again.json is not JSON'
-          [[ "$pr" =~ ^[1-9][0-9]*$ ]] || fail 'prepared-again.json names no PR'
-          if [[ -n "$PR" && "$PR" != "$pr" ]]; then fail "the cut prepared #$pr again, not #$PR, the PR this record was given"; fi
-          echo "pr=$pr" >> "$GITHUB_OUTPUT"
-
       - name: Find this workflow's commit for the prepared-again page
         id: self
         shell: bash
@@ -1013,6 +991,34 @@ jobs:
           ref: ${{ steps.self.outputs.sha }}
           path: shipyard
           persist-credentials: false
+
+      # The PR the cut prepared again, from its artifact: the cut's outputs may not reach a caller when the cut failed (a refusal),
+      # so the router can give none. A `pr` it gives must be the artifact's. The artifact is the one of the name this run made
+      # last (`shipyard run-artifact`, lib/run-artifact.js), read by its id: no artifact of the name means the cut prepared nothing
+      # again, and an expired newest one is said to have expired and is read as none, never an older one in its place.
+      - name: Get the prepared-again outcome
+        id: again
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          fail() { echo "::error title=Record::$1"; exit 2; }
+          status=0
+          node shipyard/bin/shipyard run-artifact --run "$GITHUB_RUN_ID" --name prepared-again --dir "$RUNNER_TEMP/prepared-again" || status=$?
+          if (( status == 3 )); then
+            echo "The cut of run $GITHUB_RUN_ID prepared no release PR again (it uploaded no prepared-again artifact): there is no page to put on a PR."
+            exit 0
+          fi
+          if (( status == 4 )); then
+            echo "The newest prepared-again artifact of run $GITHUB_RUN_ID has expired, and no older one is read in its place: there is no page to put on a PR."
+            exit 0
+          fi
+          (( status == 0 )) || fail "could not read the artifacts of run $GITHUB_RUN_ID"
+          pr=$(jq -r '.pr // empty' "$RUNNER_TEMP/prepared-again/prepared-again.json") || fail 'prepared-again.json is not JSON'
+          [[ "$pr" =~ ^[1-9][0-9]*$ ]] || fail 'prepared-again.json names no PR'
+          if [[ -n "$PR" && "$PR" != "$pr" ]]; then fail "the cut prepared #$pr again, not #$PR, the PR this record was given"; fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
 
       # The record job's own check of the branch, for the PR the artifact names. With none, no PR is read, and the checkout below
       # is the caller's ref, which nothing reads.
