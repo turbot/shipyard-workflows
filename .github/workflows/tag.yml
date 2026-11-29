@@ -285,17 +285,19 @@ jobs:
 
       # The same, from another run of this repo (`assets-run-id`, a number the `Check the release files input` step checked). Only the
       # job's own token reads it (`actions: read`), never the release App's, and only this repo's runs are
-      # searched. A run or an artifact that is not there fails this step, and the tag step refuses, naming the run.
+      # searched. A run that was run again holds an artifact of the name for each attempt and `shipyard run-artifact` takes the one
+      # made last (lib/run-artifact.js), by its id, never an earlier attempt's. A run or an artifact that is not there, or a newest one
+      # that has expired, fails this step, and the tag step refuses, naming the run.
       - name: Download the release files of another run
         id: download-run
         if: ${{ inputs.assets != '' && inputs.assets-run-id != '' }}
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ inputs.assets }}
-          path: ${{ runner.temp }}/release-assets
-          run-id: ${{ inputs.assets-run-id }}
-          github-token: ${{ github.token }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ASSETS: ${{ inputs.assets }}
+          ASSETS_RUN_ID: ${{ inputs.assets-run-id }}
+        run: node shipyard/bin/shipyard run-artifact --run "$ASSETS_RUN_ID" --name "$ASSETS" --dir "$RUNNER_TEMP/release-assets"
 
       # Inputs reach the command as environment, never as shell text.
       - name: Tag the release
