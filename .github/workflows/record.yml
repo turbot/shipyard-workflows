@@ -18,7 +18,9 @@
 # results of its own: it reads the release run the record already on the page names, uses it only
 # when that run is this release's (a run of this repo that completed with success, on the working
 # branch the cut commit names at the commit the cut was made from, or on the release branch at a
-# commit of the candidate; its `results` artifact not expired; its build the one that run made),
+# commit of the candidate, or for a patch on the working branch at a commit of it with a build of a
+# commit of the candidate from the cut commit on; its `results` artifact not expired; its build the
+# one that run made),
 # downloads its `results` and writes the body from them (`shipyard record --from-candidate --review
 # --update`), and writes HOLD naming what failed otherwise. A page that names no run (a release PR
 # recorded before the record stopped committing) is read from the evidence its head holds
