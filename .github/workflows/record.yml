@@ -19,7 +19,7 @@
 # when that run is this release's (a run of this repo that completed with success, on the working
 # branch the cut commit names at the commit the cut was made from, or on the release branch at a
 # commit of the candidate, or for a patch on the working branch at a commit of it with a build of a
-# commit of the candidate from the cut commit on; its `results` artifact not expired; its build the
+# commit of the candidate from the cut commit on (a re-ship's, from the cut commit's parent on); its `results` artifact not expired; its build the
 # one that run made),
 # downloads its `results` and writes the body from them (`shipyard record --from-candidate --review
 # --update`), and writes HOLD naming what failed otherwise. A page that names no run (a release PR
@@ -112,7 +112,7 @@ on:
         required: false
         default: CHANGELOG.md
       check-wait-minutes:
-        description: How long to wait, at most (0 to 60), for the candidate's other checks to finish before the record is written, and again for each run of `required-check-workflows` to finish before its result is posted as a commit status. A check still running then is shown as waiting, and the record is written again when this is run again.
+        description: How long to wait, at most (0 to 60), for the candidate's other checks to finish before the record is written, and again for each run of `required-check-workflows` to finish before its result is posted as a commit status. A check still running then is shown as waiting, and the record is written again when this is run again. Empty is the default.
         type: string
         required: false
         default: '10'
@@ -169,7 +169,7 @@ jobs:
       FLEET_LOGINS: ${{ inputs.fleet-logins }}
       ARMED_LABEL: ${{ inputs.armed-label }}
       CHANGELOG: ${{ inputs.changelog }}
-      WAIT_MINUTES: ${{ inputs.check-wait-minutes }}
+      WAIT_MINUTES: ${{ inputs.check-wait-minutes || '10' }}   # empty, as the router passes it for a repo that sets none, is the default
       CHECK_WORKFLOWS: ${{ inputs.required-check-workflows }}
       ASK_WORKFLOW: ${{ inputs.ask-workflow }}
       GATE_WORKFLOW: ${{ inputs.gate-workflow }}

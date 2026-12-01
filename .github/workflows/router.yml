@@ -3,7 +3,8 @@
 # repo's `.github/shipyard.yml`, and never one the repo owns; then one job for each flow calls the published workflow that runs
 # it, with what the config resolves:
 #
-#   dispatch `prep`                     prep (prep.yml), then cut (cut.yml), on the default branch; after a cut that prepared an
+#   dispatch `prep`                     prep (prep.yml), then cut (cut.yml), on the default branch (with `args.patch` and `args.fixes`,
+#                                       a patch: the cut of those fixes from the tip of the base); after a cut that prepared an
 #                                       open release PR again, the record's prepared-again mode (record.yml), which puts the new
 #                                       page on that PR or answers the refusal
 #   PR into a release branch            the candidate by kind, then the record; the release check (release-check.yml) only
@@ -127,6 +128,7 @@ jobs:
       head: ${{ steps.route.outputs.head }}
       commit: ${{ steps.route.outputs.commit }}
       prep: ${{ steps.route.outputs.prep }}
+      patch: ${{ steps.route.outputs.patch }}
       approvers: ${{ steps.route.outputs.approvers }}
       candidate: ${{ steps.route.outputs.candidate }}
       binary: ${{ steps.route.outputs.binary }}
@@ -135,6 +137,7 @@ jobs:
       consumer: ${{ steps.route.outputs.consumer }}
       ci-workflows: ${{ steps.route.outputs.ci-workflows }}
       record-note: ${{ steps.route.outputs.record-note }}
+      check-wait-minutes: ${{ steps.route.outputs.check-wait-minutes }}
       tag-signal: ${{ steps.route.outputs.tag-signal }}
       build-image: ${{ steps.route.outputs.build-image }}
       runner: ${{ steps.route.outputs.runner }}
@@ -242,6 +245,7 @@ jobs:
           console.log(d.flows.length ? `Runs: ${d.flows.join(', ')}.` : `Runs nothing: ${say(d.message)}`);
           for (const s of d.skipped) console.log(`Skipped ${s.flow}: ${say(s.why)}.`);
           if (d.inputs['record-note']) console.log(`::warning title=Release router::${say(d.inputs['record-note'])}`);
+          if (d.inputs['check-wait-note']) console.log(`::warning title=Release router::${say(d.inputs['check-wait-note'])}`);
           if (d.inputs['tag-note']) console.log(`::warning title=Release router::${say(d.inputs['tag-note'])}`);
           if (d.flows.includes('check') && d.inputs.candidate) {
             console.log("If this run builds the candidate, the release check is not run in it: the record names that run as its results, so it must end with success. The repo's own release-check caller checks such a release PR.");
@@ -301,6 +305,10 @@ jobs:
     with:
       commit: ${{ needs.route.outputs.commit }}
       prep-run: ${{ github.run_id }}
+      # A patch (`args.patch`): the commit is the tip of the base, and the fixes are picked on after the cut commit. For any other
+      # cut `patch` is false and `fixes` is empty, which cut.yml reads as no patch.
+      patch: ${{ needs.route.outputs.patch == 'true' }}
+      fixes: ${{ needs.route.outputs.fixes }}
 
   # The candidate's results, which the record reads from this run: a Go CLI's build and tests, or a Go library's tests and the
   # build of its main consumer. A review builds nothing: its record reads the run the page already names.
@@ -432,6 +440,8 @@ jobs:
       results-run: ${{ github.run_id }}
       review: ${{ github.event_name == 'pull_request_review' }}
       required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
+      # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
+      check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
       # The record starts the ask (on the default branch) and the gate (on main) through this same fixed file.
       ask-workflow: shipyard-release.yml
       gate-workflow: shipyard-release.yml
@@ -471,6 +481,8 @@ jobs:
       pr: ${{ needs.cut.outputs.prepared-again-pr }}
       prepared-again: true
       required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
+      # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
+      check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
       ask-workflow: shipyard-release.yml
       gate-workflow: shipyard-release.yml
       ignore-checks: record / record
