@@ -4,11 +4,11 @@
 # it, with what the config resolves:
 #
 #   dispatch `prep`                     prep (prep.yml), then cut (cut.yml), on the default branch (with `args.patch` and `args.fixes`,
-#                                       a patch: the cut of those fixes from the tip of the base); after a cut that prepared an
+#                                       a patch: the cut of those fixes from the tip of the base; with `args.trigger`, how the prep job
+#                                       started, which lets the cut carry a daily or weekly range of Internal changes); after a cut that prepared an
 #                                       open release PR again, the record's prepared-again mode (record.yml), which puts the new
 #                                       page on that PR or answers the refusal
-#   PR into a release branch            the candidate by kind, then the record; the release check (release-check.yml) only
-#                                       when the run builds no candidate (the check job says why)
+#   PR into a release branch            the candidate by kind and the release check (release-check.yml), then the record
 #   review of such a PR                 the release check, which re-judges the approval, then the record (record.yml), which reads
 #                                       the run the record already names
 #   dispatch `record`                   the record
@@ -129,6 +129,7 @@ jobs:
       commit: ${{ steps.route.outputs.commit }}
       prep: ${{ steps.route.outputs.prep }}
       patch: ${{ steps.route.outputs.patch }}
+      trigger: ${{ steps.route.outputs.trigger }}
       approvers: ${{ steps.route.outputs.approvers }}
       candidate: ${{ steps.route.outputs.candidate }}
       binary: ${{ steps.route.outputs.binary }}
@@ -247,9 +248,6 @@ jobs:
           if (d.inputs['record-note']) console.log(`::warning title=Release router::${say(d.inputs['record-note'])}`);
           if (d.inputs['check-wait-note']) console.log(`::warning title=Release router::${say(d.inputs['check-wait-note'])}`);
           if (d.inputs['tag-note']) console.log(`::warning title=Release router::${say(d.inputs['tag-note'])}`);
-          if (d.flows.includes('check') && d.inputs.candidate) {
-            console.log("If this run builds the candidate, the release check is not run in it: the record names that run as its results, so it must end with success. The repo's own release-check caller checks such a release PR.");
-          }
           // Each output is one line: JSON.stringify writes no line break, and every input is one line.
           const lines = [`flows=${JSON.stringify(d.flows)}`];
           for (const [name, value] of Object.entries(d.inputs)) {
@@ -309,6 +307,9 @@ jobs:
       # cut `patch` is false and `fixes` is empty, which cut.yml reads as no patch.
       patch: ${{ needs.route.outputs.patch == 'true' }}
       fixes: ${{ needs.route.outputs.fixes }}
+      # How the prep job was started (`args.trigger`), empty when the dispatch says none. A `daily` or `weekly` start whose every change
+      # the prep groups Internal is carried, not cut (docs/how-we-release.md, "Nothing users see").
+      trigger: ${{ needs.route.outputs.trigger }}
 
   # The candidate's results, which the record reads from this run: a Go CLI's build and tests, or a Go library's tests and the
   # build of its main consumer. A review builds nothing: its record reads the run the page already names.
@@ -354,22 +355,22 @@ jobs:
       ref: ${{ needs.route.outputs.head }}
       consumer: ${{ needs.route.outputs.consumer }}
 
-  # Never in a run that builds the candidate: the record names that run as its results, and a review's record uses it only when
-  # it ended with success (lib/release-run.js). A release PR does not pass the check until it is approved (rule 9), so a check here could
-  # end the run with failure and every review's record would say HOLD. A release PR the run builds is checked by the repo's own
-  # `release-check.yml` caller (docs/release-check.md), which runs on each push, review and comment; this job checks the rest: a
-  # `check` dispatch, a PR whose run builds nothing (a repo that owns `record`, a kind with no candidate build, another head) and
-  # a review. A review builds no candidate, so its check runs, and it is the check that judges the approval: the record below
-  # needs this job, so it reads `release-check` after the approval has been counted, never the status the PR had before it.
+  # The release check, beside the candidate's build and before the record, so a rule that fails (rule 7, own dependencies) is in the
+  # record the PR's first run writes, and no one is asked to approve a PR that cannot merge. The record needs this job, so it reads
+  # `release-check` after the check has judged this head, and the ask follows only a record that says SHIP. Rule 9 (the approval) cannot
+  # pass before a review: the check then sets `pending` and the run ends with success (docs/release-check.md), and the record leaves a
+  # `pending` check out until the release PR has an approval. A review builds no candidate; its check runs again and judges the approval.
+  # The record names a run that builds the candidate as its results, and a review's record uses it only when it ended with success
+  # (lib/release-run.js), so in such a run the check only sets its status (`status-only`): a failing rule shows as `release-check`
+  # `failure` and as No in the record, and the run still ends with success, so a later rule fixed without a push (a `/level`) does not
+  # leave the page naming a run that failed.
   check:
     name: release-check
-    needs: [route, candidate-go-cli, candidate-go-library]
+    needs: route
     if: >-
       !cancelled()
       && needs.route.result == 'success'
       && contains(fromJSON(needs.route.outputs.flows), 'check')
-      && needs.candidate-go-cli.result == 'skipped'
-      && needs.candidate-go-library.result == 'skipped'
     permissions:
       contents: read
       pull-requests: read
@@ -379,6 +380,7 @@ jobs:
     uses: ./.github/workflows/release-check.yml
     with:
       approvers: ${{ needs.route.outputs.approvers }}
+      status-only: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.route.outputs.flows), 'record') && needs.route.outputs.candidate != '' && startsWith(github.event.pull_request.head.ref, 'release/') && github.event.pull_request.head.repo.full_name == github.repository }}
     secrets:
       org-token: ${{ secrets.SHIPYARD_ORG_TOKEN }}
 
@@ -448,6 +450,33 @@ jobs:
       # The same as the gate's, so the two count alike (docs/release-gate.md): a record's own check is never judged.
       ignore-checks: record / record
 
+  # The release check of the head a prepared-again cut pushed: the cut pushed with the job's own token, so no PR run judged it, and the
+  # record below would read no `release-check` status for it. A dispatch run checks every open release PR (the run's ref is read as
+  # a push, docs/release-check.md), and sets only its status, as in a run that builds the candidate: a rule that fails shows as
+  # `release-check` `failure` and as No in the record, and the run ends with success. Skipped for a refused cut, which has no new head.
+  check-prepared-again:
+    name: release-check (prepared again)
+    needs: [route, prep, cut]
+    if: >-
+      !cancelled()
+      && needs.route.result == 'success'
+      && contains(fromJSON(needs.route.outputs.flows), 'cut')
+      && github.event_name == 'workflow_dispatch'
+      && needs.cut.result == 'success'
+      && needs.cut.outputs.prepared-again-pr != ''
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      statuses: write       # the release-check status on each open release PR's head
+      id-token: write
+    uses: ./.github/workflows/release-check.yml
+    with:
+      approvers: ${{ needs.route.outputs.approvers }}
+      status-only: true
+    secrets:
+      org-token: ${{ secrets.SHIPYARD_ORG_TOKEN }}
+
   # A cut that prepared an open release PR again (`/prepare-again`) added one commit to its branch and wrote the artifact
   # `prepared-again`; nothing else would put the new page on the PR, because the cut pushed with the job's own token and so started
   # no run on the new head. This job runs the record's prepared-again mode in the same run: it answers a refused cut on the PR,
@@ -460,7 +489,7 @@ jobs:
   # nothing. A cut that succeeded with no output prepared nothing again, and this job is skipped.
   prepared-again:
     name: prepared-again
-    needs: [route, prep, cut]
+    needs: [route, prep, cut, check-prepared-again]
     if: >-
       !cancelled()
       && needs.route.result == 'success'

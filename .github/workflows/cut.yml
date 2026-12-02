@@ -35,6 +35,12 @@
 # router's prepared-again job reads to put the new body on the PR. A new prep at another level is refused (`/level` changes it),
 # and the artifact and the outputs say so. Both outputs are empty for every other cut. No permission is added for it.
 #
+# A carried range (input `trigger` `daily` or `weekly`, the prep job's trigger): when the prep groups every PR `Internal` (nothing a user
+# sees, no sign of a security fix, no breaking sign), the cut makes no branch, no release PR and no number. It uploads the artifact `carried`
+# (`note.md`, the note the prep job closes with, naming the carried PRs, and `carried.json`) in place of `release-pr`, and sets the output
+# `carried` to `true`. The range stays: the next start's range begins at the same newest tag. A cut with no `trigger`, or any other trigger
+# (`by hand`, `release:now`, `re-ship`, `prepare again`), cuts as it always has; a re-ship, a light release and a patch are never carried.
+#
 # Nothing from the caller's inputs goes into a shell line: each reaches a step as an environment
 # variable and is checked there. The caller's code is never run with the token in its environment.
 
@@ -49,6 +55,9 @@ on:
       prepared-again:
         description: 'applied: the new prep is one commit on that PR''s branch, and the artifact holds its new body. refused: it was not applied, and the artifact says why. Empty for every other cut.'
         value: ${{ jobs.cut.outputs.prepared-again }}
+      carried:
+        description: 'true: the range was carried, not cut (every change is Internal and the start was daily or weekly). No branch, release PR or number was made, and the artifact `carried` holds the note the prep job closes with. Empty for every other cut.'
+        value: ${{ jobs.cut.outputs.carried }}
     inputs:
       commit:
         description: The full 40-character commit the prep job read. The facts end here; the release is cut from it, and it must be in the history of the commit this run started from (a re-ship's and a patch's is the tip of its base, see reship and patch).
@@ -99,6 +108,11 @@ on:
         type: string
         required: false
         default: ''
+      trigger:
+        description: 'How the prep job was started: daily, weekly, by hand, release:now, re-ship or prepare again (the job''s "Started by"). A daily or weekly start whose prep groups every PR Internal is carried, not cut. Empty (a caller that does not say) cuts as it always has, so a person''s own start is never skipped.'
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -119,6 +133,7 @@ jobs:
     outputs:
       prepared-again-pr: ${{ steps.again.outputs.pr }}
       prepared-again: ${{ steps.again.outputs.outcome }}
+      carried: ${{ steps.carried.outputs.carried }}
     env:
       COMMIT: ${{ inputs.commit }}
       PREP_RUN: ${{ inputs.prep-run }}
@@ -130,6 +145,7 @@ jobs:
       RESHIP: ${{ inputs.reship }}
       PATCH: ${{ inputs.patch }}
       FIXES: ${{ inputs.fixes }}
+      TRIGGER: ${{ inputs.trigger }}
     steps:
       - name: Check the inputs
         shell: bash
@@ -139,6 +155,7 @@ jobs:
           [[ -z "$PROFILE" || "$PROFILE" = light ]] || fail 'profile is light, or empty for the full release'
           if [[ -n "$PROFILE" && -n "$RESHIP" ]]; then fail 'a re-ship is of a version that merged: leave out profile'; fi
           [[ -z "$PATCH" || "$PATCH" = true || "$PATCH" = false ]] || fail 'patch is true or false'
+          [[ -z "$TRIGGER" || "$TRIGGER" =~ ^(daily|weekly|by\ hand|release:now|re-ship|prepare\ again)$ ]] || fail 'trigger is how the prep job started: daily, weekly, by hand, release:now, re-ship or prepare again'
           if [[ "$PATCH" = true ]]; then
             [[ -z "$RESHIP" ]] || fail 'a patch ships new fixes as the next version, a re-ship finishes a version that merged: give one'
             [[ -z "$PROFILE" ]] || fail 'a light release has no patch: leave out profile'
@@ -329,9 +346,12 @@ jobs:
               --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" "${work[@]}" "${shipyard[@]}"
             exit 0
           fi
+          # How the prep job started: a daily or weekly start whose every change is Internal is carried, not cut (lib/carry.js).
+          trigger=()
+          if [[ -n "$TRIGGER" ]]; then trigger=(--trigger "$TRIGGER"); fi
           node shipyard/bin/shipyard cut \
             --facts "$RUNNER_TEMP/release/facts.json" --prep "$RUNNER_TEMP/release/prep.json" \
-            --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" --within "$GITHUB_SHA" "${work[@]}" "${shipyard[@]}"
+            --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" --within "$GITHUB_SHA" "${work[@]}" "${trigger[@]}" "${shipyard[@]}"
 
       # A cut prepared again writes `prepared-again/` in place of the release-pr files, applied or refused, so it is read even when
       # the cut failed (a refused level). Its PR and outcome are the job's outputs; both stay empty for every other cut.
@@ -359,6 +379,28 @@ jobs:
           console.log(`Prepared again: #${r.pr}, ${r.outcome}.`);
           JS
 
+      # A carried range writes `carried/` in place of the release-pr files: the note the prep job closes with and the PRs it names. The
+      # output is `true` only for it; every other cut leaves it empty.
+      - name: Read the carried outcome
+        id: carried
+        shell: bash
+        env:
+          CARRIED_NOTE: ${{ runner.temp }}/release/release-pr/carried/note.md
+        run: |
+          if [[ ! -s "$CARRIED_NOTE" ]]; then echo 'The range was cut, not carried.'; exit 0; fi
+          echo 'carried=true' >> "$GITHUB_OUTPUT"
+          echo 'Carried, not cut: no branch, release PR or version number was made. The note:'
+          cat "$CARRIED_NOTE"
+
+      - name: Upload the carried artifact
+        if: steps.carried.outputs.carried == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: carried
+          path: ${{ runner.temp }}/release/release-pr/carried/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload the prepared-again artifact
         if: always() && steps.again.outputs.outcome != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -368,9 +410,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # The four files the hook reads, and no others. A cut prepared again writes none: it opens no PR.
+      # The four files the hook reads, and no others. A cut prepared again, and a carried range, write none: they open no PR.
       - name: Upload the release-pr artifact
-        if: steps.again.outputs.outcome == ''
+        if: steps.again.outputs.outcome == '' && steps.carried.outputs.carried != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-pr

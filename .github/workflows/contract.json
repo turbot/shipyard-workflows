@@ -407,6 +407,13 @@
           "pull-requests": "read",
           "statuses": "write"
         },
+        "check-prepared-again": {
+          "contents": "read",
+          "id-token": "write",
+          "issues": "read",
+          "pull-requests": "read",
+          "statuses": "write"
+        },
         "cut": {
           "actions": "read",
           "contents": "write",

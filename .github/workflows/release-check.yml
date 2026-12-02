@@ -47,6 +47,10 @@ on:
         description: The label whose author drove a change.
         type: string
         default: agent:ready
+      status-only:
+        description: Set the status and end the run with success whatever the rules say. The router sets it in a run that builds the release candidate, which the record names as its results and a review reads only when it ended with success. A check that could not run still fails the run.
+        type: boolean
+        default: false
     secrets:
       org-token:
         description: A token that can read the approver team's members and the sibling PRs of a pair, train or wave.
@@ -130,10 +134,12 @@ jobs:
           AUTOMATION_IDS: ${{ inputs.automation-ids }}
           FLEET_LOGINS: ${{ inputs.fleet-logins }}
           ARMED_LABEL: ${{ inputs.armed-label }}
+          STATUS_ONLY: ${{ inputs.status-only }}
         run: |
           args=(--dir caller --tag-prefix "$TAG_PREFIX" --changelog "$CHANGELOG_PATH" --armed-label "$ARMED_LABEL")
           [ -n "$APPROVERS" ] && args+=(--approvers "$APPROVERS")
           [ -n "$PRODUCT" ] && args+=(--product "$PRODUCT")
           args+=(--automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS")
           [ -n "$FLEET_LOGINS" ] && args+=(--fleet-logins "$FLEET_LOGINS")
+          [ "$STATUS_ONLY" = true ] && args+=(--status-only)
           node shipyard/bin/shipyard release-check "${args[@]}"
