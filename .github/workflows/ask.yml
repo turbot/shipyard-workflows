@@ -46,7 +46,7 @@ on:
         required: false
         default: ''
       fleet-logins:
-        description: Comma-separated logins that are the fleet and never count as an independent approval, besides every bot account. The same as the record workflow's.
+        description: Comma-separated logins that are the fleet and never count as an independent approval, besides every bot account and the fleet's own login, `turbot-agent`, which Shipyard always adds. The same as the record workflow's.
         type: string
         required: false
         default: ''

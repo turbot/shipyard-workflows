@@ -19,12 +19,15 @@
 #                                       (merge-back.yml), a go-cli's Homebrew formula (homebrew.yml), the changelog page, the
 #                                       announcement (announce.yml) and the repo's `afterShip` workflows
 #   dispatch `shipped`                  the tag (tag.yml) for a `/shipped` comment, on the release PR's base branch, then the announcement
-#   dispatch `reship`                   the cut of a re-ship (cut.yml), on the default branch
+#   dispatch `reship`                   the cut of a re-ship (cut.yml), on the default branch; none for a repo that owns its cut
 #   dispatch `prerelease`               a prerelease's start (prerelease.yml), the start of its build on the work branch and the wait for
 #                                       it (prerelease-build.yml), then its publish, on `main` or `main-<x.y>`
 #   dispatch `prerelease-files`         the build of a prerelease's files by kind (a go-cli's, go-cli-prerelease-build.yml), on the
 #                                       work branch: the dispatch the `prerelease` run above makes, never on `main`
 #   dispatch `announce`                 the announcement (announce.yml) of the tag `args.tag` names, on the default branch
+#   dispatch `after-ship-report`        the report of the repo's `afterShip` workflows (after-ship-report.yml): a reply in the release's
+#                                       Slack thread and a comment on the release PR, on the default branch. The `after-ship` job of a push
+#                                       dispatches it, once the workflows it started have ended
 #   dispatch `prepare-again`            a `/prepare-again` request on an open release PR (prepare-again.yml), on its base branch:
 #                                       checks it, files a prep job for the release and replies on the PR
 #
@@ -78,7 +81,7 @@
 #
 # Each job asks only for what the workflow it calls needs; the workflow-level grant is none, so a job that named none would get
 # none. The secrets come by name, never `secrets: inherit`, and a secret a repo lacks arrives empty; each job passes on only the
-# one its workflow reads. Each job that enters an environment (the ask, `slack`; the gate, the tag, the merge-back and a
+# one its workflow reads. Each job that enters an environment (the ask and the afterShip report, `slack`; the gate, the tag, the merge-back and a
 # prerelease, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
 # started by the record's own token (`github-actions[bot]`), the fleet's Apps or a person, never another bot. The bots are named
 # by user ID (`github.actor_id`; `ACTOR_IDS` in lib/openers.js holds the IDs), so a renamed App needs no change here and an
@@ -147,6 +150,10 @@ jobs:
       tag-note: ${{ steps.route.outputs.tag-note }}
       page-targets: ${{ steps.route.outputs.page-targets }}
       after-ship: ${{ steps.route.outputs.after-ship }}
+      after-ship-wait: ${{ steps.route.outputs.after-ship-wait }}
+      after-ship-timeout: ${{ steps.route.outputs.after-ship-timeout }}
+      after-ship-tag: ${{ steps.route.outputs.after-ship-tag }}
+      after-ship-results: ${{ steps.route.outputs.after-ship-results }}
       homebrew-tap: ${{ steps.route.outputs.homebrew-tap }}
       homebrew-formula: ${{ steps.route.outputs.homebrew-formula }}
       homebrew-binary: ${{ steps.route.outputs.homebrew-binary }}
@@ -776,7 +783,13 @@ jobs:
       slack-token: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
 
   # The repo's own workflows named in `afterShip` (tailpipe's distro test), started on the default branch with the tag as their
-  # `version` input, once the tag is out: this run's, or, for a repo that owns its tag, the one the merge-back found. A workflow that cannot be started fails the job and names it.
+  # `version` input, once the tag is out: this run's, or, for a repo that owns its tag, the one the merge-back found. The job waits for
+  # each run to end, up to the repo's `afterShipWaitMinutes` (30 by default; the job's own limit is that and a quarter hour more),
+  # then hands the results to the `after-ship-report` job below and fails when one did not pass, so this run shows red: a workflow
+  # that cannot be started, one that fails and one that does not end in time are each named. Shipyard reports the result, never the
+  # repo's workflow. The job reads no file of the repo's: it runs Shipyard's own code, at the commit this workflow is, with the token
+  # that starts the workflows (`actions: write`), and the report is dispatched on the default branch, where the `slack` environment lets
+  # the Slack reply run.
   after-ship:
     name: after-ship
     needs: [route, tag, merge-back]
@@ -788,33 +801,85 @@ jobs:
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
       && (needs.tag.outputs.tag != '' || needs.merge-back.outputs.tag != '')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ fromJSON(needs.route.outputs.after-ship-timeout || '45') }}
     permissions:
-      actions: write   # start the repo's own workflows
+      actions: write   # start the repo's own workflows, and the report
+      contents: read   # check out Shipyard's own code
+      id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
     steps:
-      - name: Start the afterShip workflows
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/router.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows router.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=afterShip::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # Inputs reach the command as environment, never as shell text. Exit 1 is a workflow that did not pass.
+      - name: Start the afterShip workflows, wait for them and report
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
           WORKFLOWS: ${{ needs.route.outputs.after-ship }}
+          WAIT: ${{ needs.route.outputs.after-ship-wait }}
           TAG: ${{ needs.tag.outputs.tag || needs.merge-back.outputs.tag }}
           REF: ${{ github.event.repository.default_branch }}
         run: |
-          failed=0
-          IFS=',' read -r -a files <<< "$WORKFLOWS"
-          if [ "${#files[@]}" -eq 0 ]; then echo "::error title=afterShip::the route named no workflow to start"; exit 1; fi
-          for f in "${files[@]}"; do
-            if ! [[ "$f" =~ ^[A-Za-z0-9._-]{1,100}\.ya?ml$ ]]; then
-              echo "::error title=afterShip::\"${f//[^[:graph:]]/?}\" is not a workflow file name"; failed=1; continue
-            fi
-            if gh workflow run "$f" --ref "$REF" -f version="$TAG"; then
-              echo "Started $f on $REF for $TAG."
-            else
-              echo "::error title=afterShip::could not start $f on $REF: it must exist there and take workflow_dispatch with an input version"; failed=1
-            fi
-          done
-          exit "$failed"
+          node shipyard/bin/shipyard after-ship --tag "$TAG" --workflows "$WORKFLOWS" --ref "$REF" --wait-minutes "$WAIT"
+
+  # The report of those workflows, in the release's Slack thread and as a comment on the release PR (docs/release-gate.md, "What
+  # afterShip reports"): the `after-ship` job above dispatches it on the default branch, where the `slack` environment lets it run, with the tag and what each
+  # workflow came to. A failure, a time-out and a workflow that did not start tag the area's approvers; a pass is one short reply.
+  # The bot token is the org's, passed by name as for the ask.
+  after-ship-report:
+    name: after-ship-report
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'after-ship-report')
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+    permissions:
+      contents: read
+      pull-requests: write   # the comment on the release PR that keeps the report from posting twice
+      issues: read
+      id-token: write
+    uses: ./.github/workflows/after-ship-report.yml
+    with:
+      tag: ${{ needs.route.outputs.after-ship-tag }}
+      results: ${{ needs.route.outputs.after-ship-results }}
+      wait-minutes: ${{ needs.route.outputs.after-ship-wait }}
+    secrets:
+      SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
 
   # ---------------------------------------------------------------------------
   # The dispatch actions of the other half of the table.

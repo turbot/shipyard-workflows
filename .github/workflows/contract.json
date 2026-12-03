@@ -1,6 +1,21 @@
 {
   "format": 1,
   "workflows": {
+    "after-ship-report.yml": {
+      "inputs": [
+        "results",
+        "tag"
+      ],
+      "secrets": [],
+      "jobs": {
+        "report": {
+          "contents": "read",
+          "id-token": "write",
+          "issues": "read",
+          "pull-requests": "write"
+        }
+      }
+    },
     "announce.yml": {
       "inputs": [
         "tag"
@@ -378,7 +393,15 @@
       "secrets": [],
       "jobs": {
         "after-ship": {
-          "actions": "write"
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        },
+        "after-ship-report": {
+          "contents": "read",
+          "id-token": "write",
+          "issues": "read",
+          "pull-requests": "write"
         },
         "announce": {
           "contents": "read",

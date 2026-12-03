@@ -1,0 +1,125 @@
+# Reports what became of the repo's `afterShip` workflows: one reply in the release's Slack thread and one comment on the release
+# PR. The router's `after-ship` job started the workflows and waited for them, then dispatched the router on the default branch with
+# the tag and each workflow's result; the router's `after-ship-report` job calls this workflow (docs/release-gate.md, "What afterShip
+# reports"). A repo's own workflow posts nothing: it passes or fails.
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in turbot/shipyard-workflows,
+# and every repo reaches it through the router, at `v0`.
+#
+# It runs on the repo's default branch, in the caller's `slack` environment, which allows the default branch only: the environment
+# holds the approver list (the variable `SHIPYARD_APPROVERS`, a JSON object of GitHub login to Slack user id) and no token. The Slack
+# bot token (`SHIPYARD_SLACK_BOT_TOKEN`) is the one org-level secret the ask uses, which the caller passes by name (docs/release-ask.md,
+# "The `slack` environment" has the reasons and the limits of that). Not the `release` environment: it allows `main` only, and the
+# Slack reply is made on the default branch, as the ask is.
+#
+# The job reads the release PR and its comments with the job's `GITHUB_TOKEN`, writes the one comment that keeps it from reporting a
+# run twice, and checks nothing out of the repo. The tag and the results come in as inputs, through `env:`, and the command checks
+# each of them before anything is read or written. A missing or bad `SHIPYARD_APPROVERS` on a failure posts the reply with no tags and
+# fails this run, naming the variable. It never decides whether the release is live: that is not changed by a check that comes after it.
+
+name: Report the afterShip workflows
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag the workflows ran for, such as v1.5.0.
+        type: string
+        required: true
+      results:
+        description: 'What each workflow came to, as JSON: a list of {workflow, result, run, conclusion?}, result being passed, failed, timed-out or not-started (lib/after-ship.js).'
+        type: string
+        required: true
+      wait-minutes:
+        description: The minutes the `after-ship` job waited for the workflows to end, for the words of a time-out.
+        type: string
+        required: false
+        default: '30'
+    secrets:
+      SHIPYARD_SLACK_BOT_TOKEN:
+        description: The Slack app's bot token, passed by name as the secret of the same name (docs/release-ask.md). Its value is the org secret of that name, visible to the selected repos, and only the report step reads it. A secret the caller does not pass is empty here.
+        required: false
+
+permissions: {}
+
+jobs:
+  report:
+    name: report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One report at a time per repo, so a run again of the dispatch waits for the first and then finds its comment.
+    concurrency:
+      group: shipyard-after-ship-report-${{ github.repository }}
+      cancel-in-progress: false
+    # The caller's: SHIPYARD_APPROVERS, on the default branch only (docs/release-ask.md). The token is an org secret.
+    environment: slack
+    permissions:
+      contents: read        # the repo's config at the release PR's base (ask.channel, people.tag), and the tag
+      pull-requests: write  # the release PR's comments, and the comment on it
+      issues: read
+      id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
+    env:
+      TAG: ${{ inputs.tag }}
+      RESULTS: ${{ inputs.results }}
+      WAIT: ${{ inputs.wait-minutes }}
+    steps:
+      # The environment already refuses another branch; this says so in words, before anything is read.
+      - name: Check the run is on the default branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          default=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+          if [[ "$GITHUB_REF" != "refs/heads/$default" ]]; then
+            echo "::error title=afterShip report::the report runs on the default branch ($default) only, and this run is on $GITHUB_REF. Nothing was posted"
+            exit 1
+          fi
+
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+      # workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/after-ship-report.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows after-ship-report.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=afterShip report::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # One pass. The Slack token and the approver list are in this step's environment and no other's.
+      - name: Report
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SHIPYARD_APPROVERS: ${{ vars.SHIPYARD_APPROVERS }}
+          SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
+        run: |
+          args=(--tag "$TAG" --results "$RESULTS")
+          if [[ -n "$WAIT" ]]; then args+=(--wait-minutes "$WAIT"); fi
+          node shipyard/bin/shipyard after-ship-report "${args[@]}"

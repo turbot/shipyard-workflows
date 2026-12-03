@@ -40,7 +40,7 @@ on:
         required: false
         default: ''
       fleet-logins:
-        description: Accounts whose reviews never count, comma-separated, beside every bot account.
+        description: Accounts whose reviews never count, comma-separated, beside every bot account and the fleet's own login, `turbot-agent`, which Shipyard always adds.
         type: string
         default: ''
       armed-label:

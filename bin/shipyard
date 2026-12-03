@@ -40,6 +40,8 @@ const STEPS = {
   schedule: () => require('../lib/schedule-command'),
   'prepare-again': () => require('../lib/prepare-again-command'),
   'run-artifact': () => require('../lib/run-artifact-command'),
+  'after-ship': () => require('../lib/after-ship-command'),
+  'after-ship-report': () => require('../lib/after-ship-report-command'),
 };
 
 async function main(argv) {
