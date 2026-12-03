@@ -2,8 +2,8 @@
 # the release branch into the work branch, made as the area's release App and merged with a merge commit once the work branch's
 # required checks pass. It is the step `tag.yml` runs after the tag when its `merge-back` input is on, as a job of its own, for a
 # caller that tags elsewhere: the router (`router.yml`) runs it after its own tag job, and beside a repo's own tag workflow, where
-# `wait-for-tag-minutes` lets it wait for that tag. It never runs ahead of the tag: with no tag at the merge commit it refuses,
-# and a run again finishes what is left (nothing it did is done twice).
+# `wait-for-tag-minutes` lets it wait for that tag. It never runs ahead of the tag: with no tag at the merge commit it refuses
+# (or, with `tag-from-shipped`, ends well: that flow merges back itself), and a run again finishes what is left (nothing it did is done twice).
 #
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to
 # .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
@@ -38,6 +38,10 @@ on:
         description: 'A whole number of minutes, at most 60: how long to wait for the release tag to appear at the merge commit before refusing, for a repo whose tag is made by its own workflow in the same push. 0 (the default) does not wait: the tag job this one needs has made it.'
         type: string
         default: '0'
+      tag-from-shipped:
+        description: 'For a repo whose tag comes only from its own `/shipped` flow, which tags and merges back by itself with no time limit: a run that finds no tag in its wait ends successfully and says so, instead of failing. A tag that is there is merged back as always, and every other failure still fails. Off (the default) refuses when no tag appears.'
+        type: boolean
+        default: false
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: The release App's key, passed by name as the secret of the same name (docs/release-tag.md). Its value comes from the caller's release environment, and only this job reads it. A secret the caller does not pass is empty, and the job refuses before anything is read.
@@ -149,4 +153,8 @@ jobs:
           AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
           AUTOMATION_IDS: ${{ inputs.automation-ids }}
           WAIT_FOR_TAG: ${{ inputs.wait-for-tag-minutes }}
-        run: node shipyard/bin/shipyard merge-back --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --wait-for-tag-minutes "$WAIT_FOR_TAG"
+          TAG_FROM_SHIPPED: ${{ inputs.tag-from-shipped }}
+        run: |
+          args=(--tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --wait-for-tag-minutes "$WAIT_FOR_TAG")
+          [ "$TAG_FROM_SHIPPED" != "true" ] || args+=(--tag-from-shipped)
+          node shipyard/bin/shipyard merge-back "${args[@]}"

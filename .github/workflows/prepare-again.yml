@@ -1,7 +1,7 @@
 # A `/prepare-again` request on an open release PR: the router's `prepare-again` job (router.yml) calls this, from the dispatch
 # `shipyard comment` makes for a person with write access (pr.yml). It runs `shipyard prepare-again`, which reads the comment
 # and the PR again from GitHub, checks the request (the comment is the command, on this PR, by a person; the PR is an open release
-# PR of this repo; the author is an area approver, read with the token `/level` uses; the release can be prepared again and no
+# PR of this repo; the author is an area approver, read with a token made from the release App; the release can be prepared again and no
 # other request is pending), files one prep job for the release in this repo, labelled `agent:release`, and replies on the PR with
 # the request marker the cut and the record read. Every refusal replies on the PR with its reason and files nothing.
 #
@@ -12,6 +12,13 @@
 # PR and the release data are read again from GitHub and checked, never taken from the dispatch. The repo's history is checked
 # out as data, to name the commit of Shipyard the repo's cut is pinned to, and nothing in it is run. Nothing of the comment's
 # text reaches a shell, the prep job or the prep run. Shipyard runs at the commit this workflow itself was called at.
+#
+# The approver team. The job's own token cannot see a team (GitHub answers 404, which reads as "not in the team"), so the job
+# runs in the caller's `release` environment and makes a token from the area's release App key for the org, with organization
+# Members: read alone, as a prerelease does (prerelease.yml, docs/release-apps.md). It reads the team and nothing else, and
+# the action revokes it when the job ends. No org token is stored. The dispatch is on the release PR's base branch, `main` or
+# `main-<x.y>`, the branches the environment admits. The reply goes on the PR with the job's own token: a comment on a pull
+# request needs `pull-requests: write`.
 
 name: Prepare again
 
@@ -39,8 +46,8 @@ on:
         type: string
         default: ''
     secrets:
-      org-token:
-        description: A token that can read the approver team's members (SHIPYARD_ORG_TOKEN), as the release check reads it.
+      RELEASE_APP_PRIVATE_KEY:
+        description: The area's release App key, passed by name as the secret of the same name. Its value comes from the caller's release environment. The job makes a token from it that reads the approver team alone.
         required: false
 
 permissions: {}
@@ -50,16 +57,36 @@ jobs:
     name: prepare-again
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release    # the caller's: RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY, for the team's token alone
     # One request of a PR at a time: a second waits, then finds the first one's reply and is refused as pending.
     concurrency:
       group: shipyard-prepare-again-${{ github.repository }}-${{ inputs.pr }}
       cancel-in-progress: false
     permissions:
       contents: read        # the repo's history, to read the pin of its cut; and the release PR's commits
-      pull-requests: read   # the release PR
+      pull-requests: write  # the release PR, and the reply on it: a comment on a pull request needs pull requests write
       issues: write         # the prep job, and the reply on the PR
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
     steps:
+      # Before anything is read: the release environment's names are there, and the run is on main or
+      # main-<x.y>, the only branches the environment may let reach the key. Never the job's own token
+      # in place of the App's. Only whether the key is set reaches this step, never the key.
+      - name: Check the release environment
+        shell: bash
+        env:
+          CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          missing=()
+          [ -n "$CLIENT_ID" ] || missing+=("the variable RELEASE_APP_CLIENT_ID is not set in the release environment")
+          [ "$HAS_KEY" = "true" ] || missing+=("the secret RELEASE_APP_PRIVATE_KEY is not set in the release environment, or the caller does not pass it by name")
+          for m in "${missing[@]}"; do echo "::error title=Prepare again::${m}: set it up as docs/release-apps.md in turbot/shipyard says. Nothing was filed"; done
+          [ "${#missing[@]}" -eq 0 ] || exit 1
+          if ! [[ "$GITHUB_REF" =~ ^refs/heads/main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            echo "::error title=Prepare again::the release key is read only on main or main-<x.y>: a /prepare-again starts this run on the release PR's base branch. Nothing was filed"
+            exit 1
+          fi
+
       # Every branch and tag, as data; nothing from the checkout is ever run.
       - name: Check out the repo's history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,12 +132,24 @@ jobs:
           path: shipyard
           persist-credentials: false
 
+      # To read the approver team: for the org, with organization Members: read alone, so it can write
+      # nothing and reads no repo's code. The release App needs that permission (docs/release-apps.md);
+      # until it has it, this step fails and nothing is filed. The action revokes the token when the job ends.
+      - name: Make the token that reads the approver team
+        id: team
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-members: read
+
       # Inputs reach the command as environment, never as shell text.
       - name: Check the request and file the prep job
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SHIPYARD_ORG_TOKEN: ${{ secrets.org-token }}
+          APPROVERS_TOKEN: ${{ steps.team.outputs.token }}
           PR: ${{ inputs.pr }}
           COMMENT: ${{ inputs.comment }}
           APPROVERS: ${{ inputs.approvers }}

@@ -131,6 +131,11 @@ on:
         type: string
         required: false
         default: ''
+      check-since:
+        description: When the caller started the release check of this PR (an ISO time, `2026-12-03T08:00:00Z`), as the router does on the release PR's base branch, the one run that reads the approver team. The record then waits, bounded, for a `release-check` status on the head from a run that started after it, before it counts that status. Empty, it waits for none, bar a review's wait for the check's answer to an approval.
+        type: string
+        required: false
+        default: ''
       prepared-again:
         description: True in the same run as a `shipyard cut` that prepared a release PR again (`/prepare-again`), after that cut. The record reads the cut's artifact `prepared-again` of this run. A refused cut is answered on the PR with its reason, and nothing else is written. An applied one puts the cut's new body on the PR, records the new head from the results of the release run the old page named (nothing is built and staging does not run again), and replies that the new report is on the page and needs a fresh approval. `pr` may then be empty, and is read from the artifact; `results-run` is not used. Leave `review` false with it. False by default.
         type: boolean
@@ -170,6 +175,8 @@ jobs:
       ARMED_LABEL: ${{ inputs.armed-label }}
       CHANGELOG: ${{ inputs.changelog }}
       WAIT_MINUTES: ${{ inputs.check-wait-minutes || '10' }}   # empty, as the router passes it for a repo that sets none, is the default
+      CHECK_SINCE: ${{ inputs.check-since }}
+      REVIEW: ${{ inputs.review }}
       CHECK_WORKFLOWS: ${{ inputs.required-check-workflows }}
       ASK_WORKFLOW: ${{ inputs.ask-workflow }}
       GATE_WORKFLOW: ${{ inputs.gate-workflow }}
@@ -621,6 +628,98 @@ jobs:
             done <<< "$held"
           done < <(cut -f2 <<< "$held" | sort -u)
 
+      # The release check's answer, before the record counts `release-check`. The router starts the check on the release PR's base
+      # branch, the one run that can read the approver team (workflows/router.yml), and passes the time it did as `check-since`: the
+      # record waits, bounded, for a `release-check` status on the head that answers that run. A review also waits for the check's
+      # answer to the approval: `release-check` does not pass a release PR until a person approves it (rule 9), and only a run of
+      # the check after the approval says otherwise, so a record that read it before that run had finished would write HOLD for an
+      # approved release, and the gate, which the record starts, would never say SHIP. A repo that owns its record runs the review
+      # beside the router's check, and a repo's own check workflow runs beside it too. The newest approval of the head is read from
+      # the PR's reviews, never from the event: the caller passes what it wants as inputs. The answer must follow the later of the
+      # two times. An answer is a `success` set after it, or a status set after it by a run that started after it: a run that read
+      # the PR before can still write its failure after it (the runs queue, so the newer run waits behind it), and that failure
+      # answers nothing. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
+      # there is no check to wait for (a repo that has none): neither waits. A check that does not answer in time is named, and the
+      # record goes on with the status it has: a record run again once the check has run reads the new one.
+      - name: Wait for the release check's answer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error title=Record::$1"; exit 1; }
+          [[ -z "$CHECK_SINCE" || "$CHECK_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+            || fail 'check-since must be a time as GitHub writes one (2026-12-03T08:00:00Z), or empty'
+          head=$(git -C caller rev-parse HEAD)
+          approved=
+          if [[ "$REVIEW" == true ]]; then
+            approvals=$(HEAD_SHA="$head" gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" \
+              --jq '.[] | select(.state == "APPROVED" and .commit_id == $ENV.HEAD_SHA) | .submitted_at') \
+              || fail "could not read the reviews of #$PR"
+            approved=$(printf '%s\n' "$approvals" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
+          fi
+          after=$approved
+          what="the approval at $approved"
+          # A time follows `after` when it is later. The check is started just after `check-since` was read, so its run may start in
+          # that same second: when `after` is check-since, the same second follows it too. An approval's own second never does.
+          same=
+          if [[ -n "$CHECK_SINCE" && "$CHECK_SINCE" > "$after" ]]; then
+            after=$CHECK_SINCE
+            what="the release check started at $CHECK_SINCE"
+            same=1
+          fi
+          follows() { [[ "$1" > "$after" || ( -n "$same" && "$1" == "$after" ) ]]; }
+          if [[ -z "$after" ]]; then
+            if [[ "$REVIEW" == true ]]; then
+              echo "No approval of ${head:0:7}: the release check has nothing new to judge."
+            else
+              echo "No release check was started for this record: nothing to wait for."
+            fi
+            exit 0
+          fi
+          deadline=$((SECONDS + ${CHECK_WAIT_SECONDS:-300}))
+          while :; do
+            # Each read on its own: a GitHub error stops the job, never "no status".
+            statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \
+              --jq '.[] | select(.context == "release-check") | [.created_at, .state, (.target_url // "")] | @tsv') \
+              || fail "could not read the commit statuses of ${head:0:7}"
+            newest=$(printf '%s\n' "$statuses" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
+            if [[ -z "$newest" && -z "$CHECK_SINCE" ]]; then
+              echo "No release-check status on ${head:0:7}: nothing to wait for."
+              exit 0
+            fi
+            state=none
+            set_at=
+            if [[ -n "$newest" ]]; then
+              IFS=$'\t' read -r set_at state url <<< "$newest"
+            fi
+            if [[ -n "$set_at" ]] && follows "$set_at"; then
+              if [[ "$state" == success ]]; then
+                echo "release-check passed at $set_at, after $what."
+                exit 0
+              fi
+              # Not a pass: it answers only when its run started after that time.
+              if [[ "$url" =~ ^https://[^/]+/[^/]+/[^/]+/actions/runs/([0-9]+) ]]; then
+                started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${BASH_REMATCH[1]}" --jq '.run_started_at // .created_at') \
+                  || fail "could not read the run ${BASH_REMATCH[1]} that set release-check"
+              else
+                started=$set_at
+              fi
+              if follows "$started"; then
+                echo "release-check is $state at $set_at, from a run that started after $what."
+                exit 0
+              fi
+            fi
+            if (( SECONDS >= deadline )); then
+              if [[ -z "$set_at" ]]; then
+                echo "::warning title=Record::no release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
+              else
+                echo "::warning title=Record::the newest release-check status on ${head:0:7} ($state, $set_at) does not answer $what, and no newer one came. The record counts it as it is: run this again once the release check has run"
+              fi
+              exit 0
+            fi
+            sleep 5
+          done
+
       - name: Write the record into the PR body
         shell: bash
         env:
@@ -731,6 +830,8 @@ jobs:
       CHANGELOG: ${{ inputs.changelog }}
       ASK_WORKFLOW: ${{ inputs.ask-workflow }}
       GATE_WORKFLOW: ${{ inputs.gate-workflow }}
+      CHECK_SINCE: ${{ inputs.check-since }}
+      REVIEW: ${{ inputs.review }}
     steps:
       - name: Check the review's inputs
         shell: bash
@@ -809,31 +910,52 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      # `release-check` does not pass a release PR until a person approves it (rule 9), and only a run of the check after the approval
-      # says otherwise. The record counts that status, so a review that reads it before that run has finished writes HOLD for an
-      # approved release, and the gate, which the record starts, never says SHIP. The router's own check runs before this job
-      # (workflows/router.yml), but a repo that owns its record runs this job beside the router's check, and a repo's own check
-      # workflow runs beside it too: so the record waits here, bounded, for the check's answer to the approval. The newest
-      # approval of the head is read from the PR's reviews, never from the event: the caller passes what it wants as inputs.
-      # An answer is a `success` set after the approval, or a status set after it by a run that started after it: a run
-      # that read the reviews before the approval can still write its failure after it (the runs of one PR queue, so the run
-      # for the approval waits behind it), and that failure answers nothing. With no approval of this head there is nothing
-      # the check can turn green, and with no such status on the head there is no check to wait for (a repo that has none):
-      # neither waits. A check that does not answer in time is named, and the record goes on with the status it has: a review
-      # run again once the check has run reads the new one.
-      - name: Wait for the release check after an approval
+      # The release check's answer, before the record counts `release-check`. The router starts the check on the release PR's base
+      # branch, the one run that can read the approver team (workflows/router.yml), and passes the time it did as `check-since`: the
+      # record waits, bounded, for a `release-check` status on the head that answers that run. A review also waits for the check's
+      # answer to the approval: `release-check` does not pass a release PR until a person approves it (rule 9), and only a run of
+      # the check after the approval says otherwise, so a record that read it before that run had finished would write HOLD for an
+      # approved release, and the gate, which the record starts, would never say SHIP. A repo that owns its record runs the review
+      # beside the router's check, and a repo's own check workflow runs beside it too. The newest approval of the head is read from
+      # the PR's reviews, never from the event: the caller passes what it wants as inputs. The answer must follow the later of the
+      # two times. An answer is a `success` set after it, or a status set after it by a run that started after it: a run that read
+      # the PR before can still write its failure after it (the runs queue, so the newer run waits behind it), and that failure
+      # answers nothing. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
+      # there is no check to wait for (a repo that has none): neither waits. A check that does not answer in time is named, and the
+      # record goes on with the status it has: a record run again once the check has run reads the new one.
+      - name: Wait for the release check's answer for the review
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           fail() { echo "::error title=Record::$1"; exit 1; }
+          [[ -z "$CHECK_SINCE" || "$CHECK_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+            || fail 'check-since must be a time as GitHub writes one (2026-12-03T08:00:00Z), or empty'
           head=$(git -C caller rev-parse HEAD)
-          approvals=$(HEAD_SHA="$head" gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" \
-            --jq '.[] | select(.state == "APPROVED" and .commit_id == $ENV.HEAD_SHA) | .submitted_at') \
-            || fail "could not read the reviews of #$PR"
-          approved=$(printf '%s\n' "$approvals" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
-          if [[ -z "$approved" ]]; then
-            echo "No approval of ${head:0:7}: the release check has nothing new to judge."
+          approved=
+          if [[ "$REVIEW" == true ]]; then
+            approvals=$(HEAD_SHA="$head" gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" \
+              --jq '.[] | select(.state == "APPROVED" and .commit_id == $ENV.HEAD_SHA) | .submitted_at') \
+              || fail "could not read the reviews of #$PR"
+            approved=$(printf '%s\n' "$approvals" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
+          fi
+          after=$approved
+          what="the approval at $approved"
+          # A time follows `after` when it is later. The check is started just after `check-since` was read, so its run may start in
+          # that same second: when `after` is check-since, the same second follows it too. An approval's own second never does.
+          same=
+          if [[ -n "$CHECK_SINCE" && "$CHECK_SINCE" > "$after" ]]; then
+            after=$CHECK_SINCE
+            what="the release check started at $CHECK_SINCE"
+            same=1
+          fi
+          follows() { [[ "$1" > "$after" || ( -n "$same" && "$1" == "$after" ) ]]; }
+          if [[ -z "$after" ]]; then
+            if [[ "$REVIEW" == true ]]; then
+              echo "No approval of ${head:0:7}: the release check has nothing new to judge."
+            else
+              echo "No release check was started for this record: nothing to wait for."
+            fi
             exit 0
           fi
           deadline=$((SECONDS + ${CHECK_WAIT_SECONDS:-300}))
@@ -843,30 +965,38 @@ jobs:
               --jq '.[] | select(.context == "release-check") | [.created_at, .state, (.target_url // "")] | @tsv') \
               || fail "could not read the commit statuses of ${head:0:7}"
             newest=$(printf '%s\n' "$statuses" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
-            if [[ -z "$newest" ]]; then
+            if [[ -z "$newest" && -z "$CHECK_SINCE" ]]; then
               echo "No release-check status on ${head:0:7}: nothing to wait for."
               exit 0
             fi
-            IFS=$'\t' read -r set_at state url <<< "$newest"
-            if [[ "$set_at" > "$approved" ]]; then
+            state=none
+            set_at=
+            if [[ -n "$newest" ]]; then
+              IFS=$'\t' read -r set_at state url <<< "$newest"
+            fi
+            if [[ -n "$set_at" ]] && follows "$set_at"; then
               if [[ "$state" == success ]]; then
-                echo "release-check passed at $set_at, after the approval at $approved."
+                echo "release-check passed at $set_at, after $what."
                 exit 0
               fi
-              # Not a pass: it answers the approval only when its run started after it.
+              # Not a pass: it answers only when its run started after that time.
               if [[ "$url" =~ ^https://[^/]+/[^/]+/[^/]+/actions/runs/([0-9]+) ]]; then
                 started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${BASH_REMATCH[1]}" --jq '.run_started_at // .created_at') \
                   || fail "could not read the run ${BASH_REMATCH[1]} that set release-check"
               else
                 started=$set_at
               fi
-              if [[ "$started" > "$approved" ]]; then
-                echo "release-check is $state at $set_at, from a run that started after the approval at $approved."
+              if follows "$started"; then
+                echo "release-check is $state at $set_at, from a run that started after $what."
                 exit 0
               fi
             fi
             if (( SECONDS >= deadline )); then
-              echo "::warning title=Record::the newest release-check status on ${head:0:7} ($state, $set_at) does not answer the approval at $approved, and no newer one came. The record counts it as it is: run this again once the release check has run"
+              if [[ -z "$set_at" ]]; then
+                echo "::warning title=Record::no release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
+              else
+                echo "::warning title=Record::the newest release-check status on ${head:0:7} ($state, $set_at) does not answer $what, and no newer one came. The record counts it as it is: run this again once the release check has run"
+              fi
               exit 0
             fi
             sleep 5

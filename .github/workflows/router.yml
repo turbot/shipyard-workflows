@@ -8,11 +8,13 @@
 #                                       started, which lets the cut carry a daily or weekly range of Internal changes); after a cut that prepared an
 #                                       open release PR again, the record's prepared-again mode (record.yml), which puts the new
 #                                       page on that PR or answers the refusal
-#   PR into a release branch            the candidate by kind and the release check (release-check.yml), then the record
-#   review of such a PR                 the release check, which re-judges the approval, then the record (record.yml), which reads
-#                                       the run the record already names
+#   PR into a release branch            the candidate by kind, and the start of the release check on the PR's base branch; then
+#                                       the record, which waits for that check
+#   review of such a PR                 the start of the release check on the PR's base branch, which re-judges the approval; then
+#                                       the record (record.yml), which waits for that check and reads the run the record already names
 #   dispatch `record`                   the record
-#   dispatch `check`                    the release check
+#   dispatch `check`                    the release check (release-check.yml), on `main` or `main-<x.y>`, in the `release` environment:
+#                                       the one run that reads the approver team, and so the one that counts a `/level`
 #   dispatch `gate`                     the release gate (release-gate.yml), on `main`
 #   dispatch `ask`                      the Slack ask (ask.yml), on the default branch
 #   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml), then tag (tag.yml), then the merge-back
@@ -41,7 +43,8 @@
 # The push. A repo that owns `ship` or `tag` runs neither here. A Go CLI's tag follows its ship job's pass (the ship job's result is
 # the tag's `ship-result`), and a Go library, whose tag is its publish, tags at the merge. The merge-back is a job of its own, after
 # the tag (the tag job is called with `merge-back: false`), so a merge-back that needs a person never fails the tag. A repo that owns
-# `tag` still gets the merge-back, which waits up to 45 minutes for that tag to appear. The announcement and the `afterShip`
+# `tag` still gets the merge-back, which waits up to 45 minutes for that tag to appear. Where that tag comes only from the repo's
+# `/shipped` flow (its own tag.yml caller runs on a comment and passes no ship-result), a push that finds none in the wait ends well: that flow merges back itself. The announcement and the `afterShip`
 # workflows follow the tag this run made, or the one the merge-back found; a repo's own tag workflow also ends with a dispatch of
 # the action `announce` (README, "Owning a flow"), and announce.yml posts each output once per tag, so the two never post twice.
 # The formula. A Go CLI's Homebrew job follows the tag job's pass and never a tag that failed or was not made: it needs the tag and
@@ -81,15 +84,16 @@
 #
 # Each job asks only for what the workflow it calls needs; the workflow-level grant is none, so a job that named none would get
 # none. The secrets come by name, never `secrets: inherit`, and a secret a repo lacks arrives empty; each job passes on only the
-# one its workflow reads. Each job that enters an environment (the ask and the afterShip report, `slack`; the gate, the tag, the merge-back and a
-# prerelease, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
+# one its workflow reads. Each job that enters an environment (the ask and the afterShip report, `slack`; the gate, the tag, the merge-back, a
+# prerelease, a `/prepare-again` request and the release check, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
 # started by the record's own token (`github-actions[bot]`), the fleet's Apps or a person, never another bot. The bots are named
 # by user ID (`github.actor_id`; `ACTOR_IDS` in lib/openers.js holds the IDs), so a renamed App needs no change here and an
 # account that takes an old login is not trusted. A run that is run again is run again by the account that started it or by a
 # person: GitHub gives no ID of the account that runs it again, so a bot is trusted to do so only when it is the starting account
 # itself. A run a person started that a bot runs again skips these jobs: a person must run it again. Only an account with write
 # access can dispatch a workflow or run one again, so a person here has write, and a push to the branch is a merge or a push of
-# an account with write access. No job enters an environment on a review or a PR. The announcement posts to
+# an account with write access. No job enters an environment on a review or a PR: there the release check is started on the PR's
+# base branch instead, by a dispatch made with the run's own token, which a person, the record's token or the fleet can make. The announcement posts to
 # Slack with the org's token and carries the same actors and branch check.
 #
 # Nothing of the repo's is run in the first job: its workflow files and `.github/shipyard.yml` are read with git, as data. The
@@ -101,13 +105,13 @@ on:
   workflow_call:
     secrets:
       RELEASE_APP_PRIVATE_KEY:
-        description: The area's release App key, from the caller's `release` environment (docs/release-apps.md). The release gate, the tag (a push's and a `shipped` dispatch's), the merge-back, the changelog page and a prerelease's start and publish read it.
+        description: The area's release App key, from the caller's `release` environment (docs/release-apps.md). The release gate, the tag (a push's and a `shipped` dispatch's), the merge-back, the changelog page, a prerelease's start and publish, and the release check and a `/prepare-again` request (to read the approver team) read it.
         required: false
       SHIPYARD_SLACK_BOT_TOKEN:
         description: The Slack app's bot token, the org secret of that name (docs/release-ask.md). The ask and the announcement read it.
         required: false
       SHIPYARD_ORG_TOKEN:
-        description: A token that can read the approver team's members (docs/release-check.md, docs/release-prerelease.md). The release check and a `/prepare-again` request read it; a prerelease does not (it makes its own from the release App key).
+        description: Not read. The release check, a prerelease and a `/prepare-again` request read the approver team with a token they make from the release App key, and no org token is stored. It stays declared, optional, because the fixed caller every repo has (docs/canonical/shipyard-release.yml) still passes it, and a caller that passes an undeclared secret is refused; it goes with the next change to that caller.
         required: false
       WEB_BUILDS_APP_PRIVATE_KEY:
         description: The web builds App key, for a docs site's preview and publish (docs/release-apps.md). No flow of this file reads it yet.
@@ -143,6 +147,7 @@ jobs:
       record-note: ${{ steps.route.outputs.record-note }}
       check-wait-minutes: ${{ steps.route.outputs.check-wait-minutes }}
       tag-signal: ${{ steps.route.outputs.tag-signal }}
+      tag-from-shipped: ${{ steps.route.outputs.tag-from-shipped }}
       build-image: ${{ steps.route.outputs.build-image }}
       runner: ${{ steps.route.outputs.runner }}
       platform: ${{ steps.route.outputs.platform }}
@@ -362,38 +367,87 @@ jobs:
       ref: ${{ needs.route.outputs.head }}
       consumer: ${{ needs.route.outputs.consumer }}
 
-  # The release check, beside the candidate's build and before the record, so a rule that fails (rule 7, own dependencies) is in the
-  # record the PR's first run writes, and no one is asked to approve a PR that cannot merge. The record needs this job, so it reads
-  # `release-check` after the check has judged this head, and the ask follows only a record that says SHIP. Rule 9 (the approval) cannot
-  # pass before a review: the check then sets `pending` and the run ends with success (docs/release-check.md), and the record leaves a
-  # `pending` check out until the release PR has an approval. A review builds no candidate; its check runs again and judges the approval.
-  # The record names a run that builds the candidate as its results, and a review's record uses it only when it ended with success
-  # (lib/release-run.js), so in such a run the check only sets its status (`status-only`): a failing rule shows as `release-check`
-  # `failure` and as No in the record, and the run still ends with success, so a later rule fixed without a push (a `/level`) does not
-  # leave the page naming a run that failed.
-  check:
+  # The release check of a PR into a release branch, on its own event or a review of it. Such a run cannot enter the `release`
+  # environment, so it cannot read the approver team, and it reads no `/level`: it starts the router's `check` action on the PR's base
+  # branch (`main` or `main-<x.y>`) with the run's own token, as a `/level` does (lib/comment-command.js), and that run, the job
+  # below, judges every open release PR, the approval and each `/level` included. It runs beside the candidate's build and before the
+  # record, so a rule that fails (rule 7, own dependencies) is in the record the PR's first run writes, and no one is asked to approve
+  # a PR that cannot merge. The record waits for its answer: `at` is the time it was started, and the record waits, bounded, for a
+  # `release-check` status on the head from a run that started after it (record.yml, `check-since`). Rule 9 (the approval) cannot pass
+  # before a review: the check then sets `pending` (docs/release-check.md), and the record leaves a `pending` check out until the
+  # release PR has an approval. A review builds no candidate; its check is started again and judges the approval. The check is a run
+  # of its own, so a failing rule never fails this run, which the record names as its results.
+  check-start:
     name: release-check
     needs: route
     if: >-
       !cancelled()
       && needs.route.result == 'success'
       && contains(fromJSON(needs.route.outputs.flows), 'check')
+      && (github.event_name == 'pull_request' || github.event_name == 'pull_request_review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write   # start shipyard-release.yml on the base branch
+    outputs:
+      at: ${{ steps.start.outputs.at }}
+    steps:
+      - name: Start the release check on the base branch
+        id: start
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          fail() { echo "::error title=Release router::$1"; exit 1; }
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || fail "the release PR's number is not a number, so no release check was started"
+          if [[ -z "$BASE" ]]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref) || fail "could not read the base branch of #$PR, so no release check was started"
+          fi
+          if ! [[ "$BASE" =~ ^main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            fail "#$PR goes into ${BASE:0:80}, not main or main-<x.y>, so no release check was started"
+          fi
+          # The time before the start: the record waits for a release-check status from a run that started after it.
+          at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/shipyard-release.yml/dispatches" \
+            -f ref="$BASE" -f 'inputs[action]=check' -f "inputs[args]={\"pr\":$PR}" > /dev/null \
+            || fail "could not start shipyard-release.yml on $BASE with the action check, so the release check of #$PR did not run: the job grants actions: write, and shipyard-release.yml on $BASE takes workflow_dispatch with the inputs action and args"
+          echo "Started the release check of #$PR on $BASE at $at: that run reads the approver team, and the record waits for it."
+          echo "at=$at" >> "$GITHUB_OUTPUT"
+
+  # The release check that counts a `/level`: a `check` dispatch on `main` or `main-<x.y>`, from a `/level` (lib/comment-command.js),
+  # from the job above or the one after a prepared-again cut, or from a person. It checks every open release PR. It enters the
+  # `release` environment, so it carries the allow-list, and reads the approver team with a token it makes from the release App
+  # key, for the org with organization Members: read alone, as a prerelease and a `/prepare-again` do. No org token is read.
+  check:
+    name: release-check
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'check')
+      && github.event_name == 'workflow_dispatch'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      statuses: write       # the release-check status on the PR's head
+      statuses: write       # the release-check status on each open release PR's head
       id-token: write
     uses: ./.github/workflows/release-check.yml
     with:
       approvers: ${{ needs.route.outputs.approvers }}
-      status-only: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.route.outputs.flows), 'record') && needs.route.outputs.candidate != '' && startsWith(github.event.pull_request.head.ref, 'release/') && github.event.pull_request.head.repo.full_name == github.repository }}
+      read-team: true
     secrets:
-      org-token: ${{ secrets.SHIPYARD_ORG_TOKEN }}
+      # To make the token that reads the approver team; its value is the release environment's.
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
-  # A `/prepare-again` on an open release PR, dispatched by `shipyard comment` for a person with write access. The job reads the
-  # comment again, checks that its author is an area approver (the team and the token the release check's `/level` uses), files
-  # one prep job for the release and replies on the PR; every refusal replies with its reason. The route job's note refuses a
+  # A `/prepare-again` on an open release PR, dispatched by `shipyard comment` for a person with write access, on the PR's base
+  # branch (`main` or `main-<x.y>`). The job reads the comment again, checks that its author is an area approver (the team the
+  # release check's `/level` uses), files one prep job for the release and replies on the PR; every refusal replies with its
+  # reason. It enters the `release` environment, so it carries the allow-list: it reads the team with a token it makes from the
+  # release App key, for the org with organization Members: read alone, as a prerelease does. The route job's note refuses a
   # repo whose cut or record the router does not run, which would leave a new prep unapplied or the page behind its head.
   prepare-again:
     name: prepare-again
@@ -401,9 +455,12 @@ jobs:
     if: >-
       contains(fromJSON(needs.route.outputs.flows), 'prepare-again')
       && github.event_name == 'workflow_dispatch'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
     permissions:
       contents: read        # the repo's history, for the pin of its cut, and the release PR's commits
-      pull-requests: read   # the release PR
+      pull-requests: write  # the release PR, and the reply on it: a comment on a pull request needs pull requests write
       issues: write         # the prep job, and the reply on the PR
       id-token: write
     uses: ./.github/workflows/prepare-again.yml
@@ -413,16 +470,17 @@ jobs:
       approvers: ${{ needs.route.outputs.approvers }}
       prepare-again-note: ${{ needs.route.outputs.prepare-again-note }}
     secrets:
-      org-token: ${{ secrets.SHIPYARD_ORG_TOKEN }}
+      # To make the token that reads the approver team; its value is the release environment's.
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   record:
     name: record
-    needs: [route, candidate-go-cli, candidate-go-library, check]
+    needs: [route, candidate-go-cli, candidate-go-library, check-start]
     # After the candidate, or alone on a review (the candidate is skipped then, and a skipped job would skip this one without
     # `!cancelled()`). A candidate that failed to run stops the record, and a repo Shipyard has no candidate build for runs no
-    # record (the route job's warning says why: `record-note`). After the check too: on a review the check re-judges the PR once
-    # the approval is in, and the record counts its status. A check that failed (a rule is still open) or was skipped does not stop
-    # the record: its status is what the record reads, and a failing one says HOLD.
+    # record (the route job's warning says why: `record-note`). After the start of the check too: the record waits for that run's
+    # answer (on a review, the check re-judges the PR once the approval is in), and counts its status. A check that could not be
+    # started does not stop the record: it reads the status the head has, and a missing or failing one says HOLD.
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -448,6 +506,8 @@ jobs:
       # unused on a review: it reads the release run the record on the page names
       results-run: ${{ github.run_id }}
       review: ${{ github.event_name == 'pull_request_review' }}
+      # When the release check was started on the base branch: the record waits for its answer. Empty on a `record` dispatch.
+      check-since: ${{ needs.check-start.outputs.at }}
       required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
@@ -458,9 +518,9 @@ jobs:
       ignore-checks: record / record
 
   # The release check of the head a prepared-again cut pushed: the cut pushed with the job's own token, so no PR run judged it, and the
-  # record below would read no `release-check` status for it. A dispatch run checks every open release PR (the run's ref is read as
-  # a push, docs/release-check.md), and sets only its status, as in a run that builds the candidate: a rule that fails shows as
-  # `release-check` `failure` and as No in the record, and the run ends with success. Skipped for a refused cut, which has no new head.
+  # record below would read no `release-check` status for it. This run is on the default branch, which the `release` environment does
+  # not admit, so it cannot read the approver team: as on a PR's own event, it starts the `check` action on the PR's base branch, and
+  # the record below waits for that run's answer. Skipped for a refused cut, which has no new head.
   check-prepared-again:
     name: release-check (prepared again)
     needs: [route, prep, cut]
@@ -471,18 +531,37 @@ jobs:
       && github.event_name == 'workflow_dispatch'
       && needs.cut.result == 'success'
       && needs.cut.outputs.prepared-again-pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-      statuses: write       # the release-check status on each open release PR's head
-      id-token: write
-    uses: ./.github/workflows/release-check.yml
-    with:
-      approvers: ${{ needs.route.outputs.approvers }}
-      status-only: true
-    secrets:
-      org-token: ${{ secrets.SHIPYARD_ORG_TOKEN }}
+      actions: write   # start shipyard-release.yml on the base branch
+      pull-requests: read   # the PR's base branch
+    outputs:
+      at: ${{ steps.start.outputs.at }}
+    steps:
+      - name: Start the release check on the base branch
+        id: start
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.cut.outputs.prepared-again-pr }}
+          BASE: ''
+        run: |
+          fail() { echo "::error title=Release router::$1"; exit 1; }
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || fail "the release PR's number is not a number, so no release check was started"
+          if [[ -z "$BASE" ]]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref) || fail "could not read the base branch of #$PR, so no release check was started"
+          fi
+          if ! [[ "$BASE" =~ ^main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            fail "#$PR goes into ${BASE:0:80}, not main or main-<x.y>, so no release check was started"
+          fi
+          # The time before the start: the record waits for a release-check status from a run that started after it.
+          at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/shipyard-release.yml/dispatches" \
+            -f ref="$BASE" -f 'inputs[action]=check' -f "inputs[args]={\"pr\":$PR}" > /dev/null \
+            || fail "could not start shipyard-release.yml on $BASE with the action check, so the release check of #$PR did not run: the job grants actions: write, and shipyard-release.yml on $BASE takes workflow_dispatch with the inputs action and args"
+          echo "Started the release check of #$PR on $BASE at $at: that run reads the approver team, and the record waits for it."
+          echo "at=$at" >> "$GITHUB_OUTPUT"
 
   # A cut that prepared an open release PR again (`/prepare-again`) added one commit to its branch and wrote the artifact
   # `prepared-again`; nothing else would put the new page on the PR, because the cut pushed with the job's own token and so started
@@ -516,6 +595,8 @@ jobs:
     with:
       pr: ${{ needs.cut.outputs.prepared-again-pr }}
       prepared-again: true
+      # When the release check of the new head was started on the base branch: the record waits for its answer.
+      check-since: ${{ needs.check-prepared-again.outputs.at }}
       required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
@@ -652,6 +733,7 @@ jobs:
     uses: ./.github/workflows/merge-back.yml
     with:
       wait-for-tag-minutes: ${{ !contains(fromJSON(needs.route.outputs.flows), 'tag') && '45' || '0' }}
+      tag-from-shipped: ${{ needs.route.outputs.tag-from-shipped == 'true' }}
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 

@@ -1,7 +1,9 @@
 # The central release start: runs `shipyard schedule` once, as the Start App, for every release repo of the
 # org (each repo with the `release_area` property). Each run decides which repos are due this hour, runs the
 # exact check of each due one and files its prep job; with `repo`, it starts that one repo now, whatever the time.
-# From Sunday to Tuesday the hourly run also makes the week's `Release report` issue when it is missing.
+# From Sunday to Tuesday the hourly run also makes the week's `Release report` issue when it is missing. A run that is
+# not for one repo also looks for repos on `.github/shipyard.yml` that have no `release_area` property: it fails and,
+# in `live` mode, Shipyard's bot posts their names to #shipyard-dev (docs/release-schedule.md).
 # docs/release-schedule.md says what a run decides and files, and docs/release-start.md how a release starts.
 #
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in
@@ -38,6 +40,9 @@ on:
     secrets:
       START_APP_PRIVATE_KEY:
         description: The Start App's key, passed by name as the secret of the same name (docs/release-start.md). Its value comes from the caller's start environment, and only the token step of the schedule job reads it. A secret the caller does not pass is empty here.
+        required: false
+      SHIPYARD_SLACK_BOT_TOKEN:
+        description: Shipyard's Slack bot token (chat:write), passed by name as the org secret of the same name, which turbot/shipyard may read as a repo of an area. Only the step that runs the schedule reads it, to post the names of repos with no release_area to #shipyard-dev. A caller that does not pass it still fails the run for such a repo, and says nothing was posted.
         required: false
 
 permissions: {}
@@ -149,6 +154,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
         run: |
           args=("--$MODE")
           [ -z "$REPO" ] || args+=(--repo "$REPO")

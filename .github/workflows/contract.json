@@ -259,7 +259,7 @@
           "contents": "read",
           "id-token": "write",
           "issues": "write",
-          "pull-requests": "read"
+          "pull-requests": "write"
         }
       }
     },
@@ -338,6 +338,13 @@
       "secrets": [],
       "jobs": {
         "release-check": {
+          "contents": "read",
+          "id-token": "write",
+          "issues": "read",
+          "pull-requests": "read",
+          "statuses": "write"
+        },
+        "release-check-team": {
           "contents": "read",
           "id-token": "write",
           "issues": "read",
@@ -431,11 +438,11 @@
           "statuses": "write"
         },
         "check-prepared-again": {
-          "contents": "read",
-          "id-token": "write",
-          "issues": "read",
-          "pull-requests": "read",
-          "statuses": "write"
+          "actions": "write",
+          "pull-requests": "read"
+        },
+        "check-start": {
+          "actions": "write"
         },
         "cut": {
           "actions": "read",
@@ -472,7 +479,7 @@
           "contents": "read",
           "id-token": "write",
           "issues": "write",
-          "pull-requests": "read"
+          "pull-requests": "write"
         },
         "prepared-again": {
           "actions": "write",
