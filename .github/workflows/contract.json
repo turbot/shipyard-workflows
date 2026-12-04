@@ -256,10 +256,12 @@
       "secrets": [],
       "jobs": {
         "prepare-again": {
+          "checks": "read",
           "contents": "read",
           "id-token": "write",
           "issues": "write",
-          "pull-requests": "write"
+          "pull-requests": "write",
+          "statuses": "read"
         }
       }
     },
@@ -476,10 +478,12 @@
         },
         "prep": {},
         "prepare-again": {
+          "checks": "read",
           "contents": "read",
           "id-token": "write",
           "issues": "write",
-          "pull-requests": "write"
+          "pull-requests": "write",
+          "statuses": "read"
         },
         "prepared-again": {
           "actions": "write",
@@ -526,8 +530,10 @@
           "pull-requests": "read"
         },
         "route": {
+          "actions": "read",
           "contents": "read",
-          "id-token": "write"
+          "id-token": "write",
+          "statuses": "read"
         },
         "ship": {
           "contents": "read",
@@ -545,6 +551,13 @@
           "contents": "read",
           "id-token": "write",
           "pull-requests": "read"
+        },
+        "test-candidate": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write",
+          "pull-requests": "read",
+          "statuses": "write"
         }
       }
     },

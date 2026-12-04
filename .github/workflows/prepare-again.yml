@@ -5,6 +5,11 @@
 # other request is pending), files one prep job for the release in this repo, labelled `agent:release`, and replies on the PR with
 # the request marker the cut and the record read. Every refusal replies on the PR with its reason and files nothing.
 #
+# A release cut by a Shipyard two or more minor versions back is not read by any step, so no new prep can be applied to it: the
+# request closes the PR and files the repo's new cut in its place, as the repo's start by hand does (its prep job, for the work
+# branch), and comments on the PR with both versions and the job. That start reads the repo's full check, so the job reads checks
+# and statuses. When it files no job the PR is opened again and the reply says why.
+#
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in
 # turbot/shipyard-workflows, and the router calls that copy from its own commit.
 #
@@ -64,8 +69,10 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read        # the repo's history, to read the pin of its cut; and the release PR's commits
-      pull-requests: write  # the release PR, and the reply on it: a comment on a pull request needs pull requests write
+      pull-requests: write  # the release PR, and the reply on it: a comment on a pull request needs pull requests write; and closing it for a new cut
       issues: write         # the prep job, and the reply on the PR
+      checks: read          # a new cut's start reads the repo's full check (its greenCheck), as the release start does
+      statuses: read        # ... and its commit statuses, which the same read also lists
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
     steps:
       # Before anything is read: the release environment's names are there, and the run is on main or

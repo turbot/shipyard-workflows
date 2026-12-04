@@ -1,5 +1,5 @@
-# The required status on every PR into `main` and `main-*`: the eleven rules of a release
-# candidate (docs/release-check.md). It sets the commit status `release-check` on the PR's head.
+# The release check's status on every PR into `main` and `main-*`: the eleven rules of a release
+# candidate (docs/release-check.md). It sets the commit status `shipyard/release-check` on the PR's head (and `release-check` beside it for now).
 #
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to
 # .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
@@ -89,7 +89,7 @@ jobs:
       contents: read        # every branch and tag of the repo, to read the candidate's history
       pull-requests: read   # the PR, the changes in the release and their reviews
       issues: read          # /level comments and who armed each change
-      statuses: write       # the release-check status on the PR's head
+      statuses: write       # the shipyard/release-check status on the PR's head
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
     steps:
       # Every branch and tag; nothing from the checkout is ever run.
@@ -176,7 +176,7 @@ jobs:
       contents: read        # every branch and tag of the repo, to read the candidate's history
       pull-requests: read   # the PR, the changes in the release and their reviews
       issues: read          # /level comments and who armed each change
-      statuses: write       # the release-check status on the PR's head
+      statuses: write       # the shipyard/release-check status on the PR's head
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
     steps:
       # Before anything is read: the release environment's names are there, and the run is on main or

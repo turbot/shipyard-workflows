@@ -32,6 +32,10 @@
 # release run the old page named. Then the first job records the new head as it records any head (draft until SHIP, the
 # required checks, their statuses, the body, `shipyard/release` or the gate, and the ask), from that run's results, checked as a
 # review checks them, and answers the request: approvals given before the new head no longer count. Nothing is built.
+# With `judge-run: true` (the router, for a repo with its own candidate test, `.github/workflows/test-candidate.yml`), `results-run`
+# is that test's run, which the router started on the default branch: the first job judges it as a review judges the run its page
+# names, bound to the head by its `shipyard/candidate-test` status, so a test that failed, has not finished, or is not of this head
+# (its artifact missing or expired) is a HOLD with the reason, and no ask follows.
 # The release PR is a draft until the record has written a SHIP at its head, so an approval is not
 # asked for before the checks have run. The first pass makes the PR a draft (`--draft-until-ship`),
 # so a push to the candidate makes it one again; the pass that writes the body marks it ready on
@@ -131,8 +135,13 @@ on:
         type: string
         required: false
         default: ''
+      judge-run:
+        description: True when `results-run` is a run of the repo's own candidate test (`.github/workflows/test-candidate.yml`), which the router started on the default branch, not a run of this release's own workflow. The first job then checks it as a review checks the run its page names (lib/release-run.js), bound to the PR's head by its `shipyard/candidate-test` status, and a run that failed, has not finished or has no usable `results` is a HOLD with the reason. Leave `review` and `prepared-again` false with it. False by default.
+        type: boolean
+        required: false
+        default: false
       check-since:
-        description: When the caller started the release check of this PR (an ISO time, `2026-12-03T08:00:00Z`), as the router does on the release PR's base branch, the one run that reads the approver team. The record then waits, bounded, for a `release-check` status on the head from a run that started after it, before it counts that status. Empty, it waits for none, bar a review's wait for the check's answer to an approval.
+        description: When the caller started the release check of this PR (an ISO time, `2026-12-03T08:00:00Z`), as the router does on the release PR's base branch, the one run that reads the approver team. The record then waits, bounded, for a `shipyard/release-check` status on the head from a run that started after it, before it counts that status. Empty, it waits for none, bar a review's wait for the check's answer to an approval.
         type: string
         required: false
         default: ''
@@ -170,6 +179,7 @@ jobs:
       PR: ${{ needs.prepared-again.outputs.pr || inputs.pr }}
       RESULTS_RUN: ${{ needs.prepared-again.outputs.run || inputs.results-run }}
       PREPARED_AGAIN: ${{ inputs.prepared-again }}
+      JUDGE_RUN: ${{ inputs.judge-run }}
       IGNORE_CHECKS: ${{ inputs.ignore-checks }}
       FLEET_LOGINS: ${{ inputs.fleet-logins }}
       ARMED_LABEL: ${{ inputs.armed-label }}
@@ -287,6 +297,14 @@ jobs:
             fi
             exit 0
           fi
+          # A candidate test's run is judged by the record, which says why it cannot be used (a test that failed before it uploaded
+          # its results, or one still running): a failed download is a warning.
+          if [[ "$JUDGE_RUN" == true ]]; then
+            if ! node shipyard/bin/shipyard run-artifact --run "$RESULTS_RUN" --name results --dir "$RUNNER_TEMP/results"; then
+              echo "::warning title=Record::the artifact 'results' of run $RESULTS_RUN could not be downloaded: the record says why"
+            fi
+            exit 0
+          fi
           node shipyard/bin/shipyard run-artifact --run "$RESULTS_RUN" --name results --dir "$RUNNER_TEMP/results"
           [[ -f "$RUNNER_TEMP/results/results.json" ]] || { echo "::error title=Record::the artifact 'results' of run $RESULTS_RUN holds no results.json"; exit 1; }
 
@@ -305,6 +323,7 @@ jobs:
           if [[ -n "$ASK_WORKFLOW" ]]; then args+=(--ask-workflow "$ASK_WORKFLOW"); fi
           if [[ -n "$GATE_WORKFLOW" ]]; then args+=(--gate-workflow "$GATE_WORKFLOW"); fi
           if [[ "$PREPARED_AGAIN" == true ]]; then args+=(--prepared-again "$RUNNER_TEMP/prepared-again"); fi
+          if [[ "$JUDGE_RUN" == true ]]; then args+=(--judge-run); fi
           node shipyard/bin/shipyard record --from-candidate --draft-until-ship --release-run "$RESULTS_RUN" --results "$RUNNER_TEMP/results/results.json" --pr "$PR" \
             --dir caller --out "$RUNNER_TEMP/record.md" --changelog "$CHANGELOG" --armed-label "$ARMED_LABEL" "${args[@]}"
 
@@ -388,8 +407,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           head=$(git -C caller rev-parse HEAD)
-          # A release prepared again whose old results could not be downloaded has no build to wait on: the record says HOLD.
-          if [[ "$PREPARED_AGAIN" == true && ! -f "$RUNNER_TEMP/results/results.json" ]]; then
+          # A release prepared again whose old results could not be downloaded, or a candidate test that left none (it failed first,
+          # or is still running), has no build to wait on: the record says HOLD.
+          if [[ ( "$PREPARED_AGAIN" == true || "$JUDGE_RUN" == true ) && ! -f "$RUNNER_TEMP/results/results.json" ]]; then
             source=$head
           else
             source=$(jq -r .build.source "$RUNNER_TEMP/results/results.json")
@@ -628,19 +648,23 @@ jobs:
             done <<< "$held"
           done < <(cut -f2 <<< "$held" | sort -u)
 
-      # The release check's answer, before the record counts `release-check`. The router starts the check on the release PR's base
+      # The release check's answer, before the record counts `shipyard/release-check`. The router starts the check on the release PR's base
       # branch, the one run that can read the approver team (workflows/router.yml), and passes the time it did as `check-since`: the
-      # record waits, bounded, for a `release-check` status on the head that answers that run. A review also waits for the check's
-      # answer to the approval: `release-check` does not pass a release PR until a person approves it (rule 9), and only a run of
+      # record waits, bounded, for a `shipyard/release-check` status on the head that answers that run. A review also waits for the check's
+      # answer to the approval: `shipyard/release-check` does not pass a release PR until a person approves it (rule 9), and only a run of
       # the check after the approval says otherwise, so a record that read it before that run had finished would write HOLD for an
       # approved release, and the gate, which the record starts, would never say SHIP. A repo that owns its record runs the review
       # beside the router's check, and a repo's own check workflow runs beside it too. The newest approval of the head is read from
       # the PR's reviews, never from the event: the caller passes what it wants as inputs. The answer must follow the later of the
       # two times. An answer is a `success` set after it, or a status set after it by a run that started after it: a run that read
       # the PR before can still write its failure after it (the runs queue, so the newer run waits behind it), and that failure
-      # answers nothing. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
+      # answers nothing. A `success` that says `Waits for an approval` was judged with no approval counted (rule 9 is what it waits
+      # for, #782), so it is no pass of the approval: it answers only as any other status does, by the run that set it having
+      # started after that time. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
       # there is no check to wait for (a repo that has none): neither waits. A check that does not answer in time is named, and the
       # record goes on with the status it has: a record run again once the check has run reads the new one.
+      # The check posts `release-check` beside `shipyard/release-check` for now (#842), and a run of an earlier Shipyard posts only that one: the
+      # newest of the two is the answer.
       - name: Wait for the release check's answer
         shell: bash
         env:
@@ -680,40 +704,41 @@ jobs:
           while :; do
             # Each read on its own: a GitHub error stops the job, never "no status".
             statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \
-              --jq '.[] | select(.context == "release-check") | [.created_at, .state, (.target_url // "")] | @tsv') \
+              --jq '.[] | select(.context == "shipyard/release-check" or .context == "release-check") | [.created_at, .state, ((.description // "") | gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end), (.target_url // "")] | @tsv') \
               || fail "could not read the commit statuses of ${head:0:7}"
             newest=$(printf '%s\n' "$statuses" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
             if [[ -z "$newest" && -z "$CHECK_SINCE" ]]; then
-              echo "No release-check status on ${head:0:7}: nothing to wait for."
+              echo "No shipyard/release-check status on ${head:0:7}: nothing to wait for."
               exit 0
             fi
             state=none
             set_at=
             if [[ -n "$newest" ]]; then
-              IFS=$'\t' read -r set_at state url <<< "$newest"
+              IFS=$'\t' read -r set_at state description url <<< "$newest"
             fi
             if [[ -n "$set_at" ]] && follows "$set_at"; then
-              if [[ "$state" == success ]]; then
-                echo "release-check passed at $set_at, after $what."
+              # A `success` that waits for an approval is judged below, as any status that is no pass.
+              if [[ "$state" == success && "$description" != "Waits for an approval ("* ]]; then
+                echo "shipyard/release-check passed at $set_at, after $what."
                 exit 0
               fi
               # Not a pass: it answers only when its run started after that time.
               if [[ "$url" =~ ^https://[^/]+/[^/]+/[^/]+/actions/runs/([0-9]+) ]]; then
                 started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${BASH_REMATCH[1]}" --jq '.run_started_at // .created_at') \
-                  || fail "could not read the run ${BASH_REMATCH[1]} that set release-check"
+                  || fail "could not read the run ${BASH_REMATCH[1]} that set shipyard/release-check"
               else
                 started=$set_at
               fi
               if follows "$started"; then
-                echo "release-check is $state at $set_at, from a run that started after $what."
+                echo "shipyard/release-check is $state at $set_at, from a run that started after $what."
                 exit 0
               fi
             fi
             if (( SECONDS >= deadline )); then
               if [[ -z "$set_at" ]]; then
-                echo "::warning title=Record::no release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
+                echo "::warning title=Record::no shipyard/release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
               else
-                echo "::warning title=Record::the newest release-check status on ${head:0:7} ($state, $set_at) does not answer $what, and no newer one came. The record counts it as it is: run this again once the release check has run"
+                echo "::warning title=Record::the newest shipyard/release-check status on ${head:0:7} ($state, $set_at) does not answer $what, and no newer one came. The record counts it as it is: run this again once the release check has run"
               fi
               exit 0
             fi
@@ -734,6 +759,7 @@ jobs:
           if [[ -n "$ASK_WORKFLOW" ]]; then args+=(--ask-workflow "$ASK_WORKFLOW"); fi
           if [[ -n "$GATE_WORKFLOW" ]]; then args+=(--gate-workflow "$GATE_WORKFLOW"); fi
           if [[ "$PREPARED_AGAIN" == true ]]; then args+=(--prepared-again "$RUNNER_TEMP/prepared-again"); fi
+          if [[ "$JUDGE_RUN" == true ]]; then args+=(--judge-run); fi
           node shipyard/bin/shipyard record --from-candidate --draft-until-ship --release-run "$RESULTS_RUN" --update --results "$RUNNER_TEMP/results/results.json" --pr "$PR" \
             --dir caller --out "$RUNNER_TEMP/record.md" --changelog "$CHANGELOG" --armed-label "$ARMED_LABEL" "${args[@]}" \
             | tee "$RUNNER_TEMP/record.log"
@@ -910,19 +936,23 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      # The release check's answer, before the record counts `release-check`. The router starts the check on the release PR's base
+      # The release check's answer, before the record counts `shipyard/release-check`. The router starts the check on the release PR's base
       # branch, the one run that can read the approver team (workflows/router.yml), and passes the time it did as `check-since`: the
-      # record waits, bounded, for a `release-check` status on the head that answers that run. A review also waits for the check's
-      # answer to the approval: `release-check` does not pass a release PR until a person approves it (rule 9), and only a run of
+      # record waits, bounded, for a `shipyard/release-check` status on the head that answers that run. A review also waits for the check's
+      # answer to the approval: `shipyard/release-check` does not pass a release PR until a person approves it (rule 9), and only a run of
       # the check after the approval says otherwise, so a record that read it before that run had finished would write HOLD for an
       # approved release, and the gate, which the record starts, would never say SHIP. A repo that owns its record runs the review
       # beside the router's check, and a repo's own check workflow runs beside it too. The newest approval of the head is read from
       # the PR's reviews, never from the event: the caller passes what it wants as inputs. The answer must follow the later of the
       # two times. An answer is a `success` set after it, or a status set after it by a run that started after it: a run that read
       # the PR before can still write its failure after it (the runs queue, so the newer run waits behind it), and that failure
-      # answers nothing. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
+      # answers nothing. A `success` that says `Waits for an approval` was judged with no approval counted (rule 9 is what it waits
+      # for, #782), so it is no pass of the approval: it answers only as any other status does, by the run that set it having
+      # started after that time. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
       # there is no check to wait for (a repo that has none): neither waits. A check that does not answer in time is named, and the
       # record goes on with the status it has: a record run again once the check has run reads the new one.
+      # The check posts `release-check` beside `shipyard/release-check` for now (#842), and a run of an earlier Shipyard posts only that one: the
+      # newest of the two is the answer.
       - name: Wait for the release check's answer for the review
         shell: bash
         env:
@@ -962,40 +992,41 @@ jobs:
           while :; do
             # Each read on its own: a GitHub error stops the job, never "no status".
             statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \
-              --jq '.[] | select(.context == "release-check") | [.created_at, .state, (.target_url // "")] | @tsv') \
+              --jq '.[] | select(.context == "shipyard/release-check" or .context == "release-check") | [.created_at, .state, ((.description // "") | gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end), (.target_url // "")] | @tsv') \
               || fail "could not read the commit statuses of ${head:0:7}"
             newest=$(printf '%s\n' "$statuses" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
             if [[ -z "$newest" && -z "$CHECK_SINCE" ]]; then
-              echo "No release-check status on ${head:0:7}: nothing to wait for."
+              echo "No shipyard/release-check status on ${head:0:7}: nothing to wait for."
               exit 0
             fi
             state=none
             set_at=
             if [[ -n "$newest" ]]; then
-              IFS=$'\t' read -r set_at state url <<< "$newest"
+              IFS=$'\t' read -r set_at state description url <<< "$newest"
             fi
             if [[ -n "$set_at" ]] && follows "$set_at"; then
-              if [[ "$state" == success ]]; then
-                echo "release-check passed at $set_at, after $what."
+              # A `success` that waits for an approval is judged below, as any status that is no pass.
+              if [[ "$state" == success && "$description" != "Waits for an approval ("* ]]; then
+                echo "shipyard/release-check passed at $set_at, after $what."
                 exit 0
               fi
               # Not a pass: it answers only when its run started after that time.
               if [[ "$url" =~ ^https://[^/]+/[^/]+/[^/]+/actions/runs/([0-9]+) ]]; then
                 started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${BASH_REMATCH[1]}" --jq '.run_started_at // .created_at') \
-                  || fail "could not read the run ${BASH_REMATCH[1]} that set release-check"
+                  || fail "could not read the run ${BASH_REMATCH[1]} that set shipyard/release-check"
               else
                 started=$set_at
               fi
               if follows "$started"; then
-                echo "release-check is $state at $set_at, from a run that started after $what."
+                echo "shipyard/release-check is $state at $set_at, from a run that started after $what."
                 exit 0
               fi
             fi
             if (( SECONDS >= deadline )); then
               if [[ -z "$set_at" ]]; then
-                echo "::warning title=Record::no release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
+                echo "::warning title=Record::no shipyard/release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
               else
-                echo "::warning title=Record::the newest release-check status on ${head:0:7} ($state, $set_at) does not answer $what, and no newer one came. The record counts it as it is: run this again once the release check has run"
+                echo "::warning title=Record::the newest shipyard/release-check status on ${head:0:7} ($state, $set_at) does not answer $what, and no newer one came. The record counts it as it is: run this again once the release check has run"
               fi
               exit 0
             fi
