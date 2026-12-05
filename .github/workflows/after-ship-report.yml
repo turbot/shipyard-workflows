@@ -13,8 +13,9 @@
 # Slack reply is made on the default branch, as the ask is.
 #
 # The job reads the release PR and its comments with the job's `GITHUB_TOKEN`, writes the one comment that keeps it from reporting a
-# run twice, and checks nothing out of the repo. The tag and the results come in as inputs, through `env:`, and the command checks
-# each of them before anything is read or written. A missing or bad `SHIPYARD_APPROVERS` on a failure posts the reply with no tags and
+# run twice, and checks nothing out of the repo. The tag and the results come in as inputs, through `env:`, and are untrusted: the
+# command checks the tag as the announcement does and reads each result from its run on GitHub (`actions: read`), refusing, with
+# nothing posted, what GitHub does not back. A missing or bad `SHIPYARD_APPROVERS` on a failure posts the reply with no tags and
 # fails this run, naming the variable. It never decides whether the release is live: that is not changed by a check that comes after it.
 
 name: Report the afterShip workflows
@@ -54,7 +55,8 @@ jobs:
     # The caller's: SHIPYARD_APPROVERS, on the default branch only (docs/release-ask.md). The token is an org secret.
     environment: slack
     permissions:
-      contents: read        # the repo's config at the release PR's base (ask.channel, people.tag), and the tag
+      actions: read         # each result's run, read from GitHub: the report never takes a result on the dispatch's word
+      contents: read        # the repo's config at the release PR's base (afterShip, ask.channel, people.tag), and the tag
       pull-requests: write  # the release PR's comments, and the comment on it
       issues: read
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)

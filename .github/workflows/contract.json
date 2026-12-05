@@ -9,6 +9,7 @@
       "secrets": [],
       "jobs": {
         "report": {
+          "actions": "read",
           "contents": "read",
           "id-token": "write",
           "issues": "read",
@@ -195,6 +196,27 @@
           "contents": "read",
           "id-token": "write",
           "pull-requests": "read"
+        }
+      }
+    },
+    "hub-release.yml": {
+      "inputs": [
+        "hub-app-id"
+      ],
+      "secrets": [],
+      "jobs": {
+        "find": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        },
+        "gate": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "tag": {
+          "contents": "read",
+          "id-token": "write"
         }
       }
     },
@@ -407,6 +429,7 @@
           "id-token": "write"
         },
         "after-ship-report": {
+          "actions": "read",
           "contents": "read",
           "id-token": "write",
           "issues": "read",

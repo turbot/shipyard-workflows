@@ -14,6 +14,7 @@ const STEPS = {
   'release-check': () => require('../lib/release-check-command'),
   record: () => require('../lib/record-command'),
   'release-gate': () => require('../lib/release-gate-command'),
+  'hub-due': () => require('../lib/hub-due-command'),
   ask: () => require('../lib/ask-command'),
   tag: () => require('../lib/tag-command'),
   comment: () => require('../lib/comment-command'),

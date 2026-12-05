@@ -113,6 +113,11 @@
 # base branch instead, by a dispatch made with the run's own token, which a person, the record's token or the fleet can make. The announcement posts to
 # Slack with the org's token and carries the same actors and branch check.
 #
+# A plugin (`kind: plugin`) holds no key and no `release` or `slack` environment: its release gate, tag and merge-back run from
+# turbot/shipyard's `hub-release` workflow. The route job decides no flow for it that needs a key or one of those environments
+# (lib/route.js), its record starts no gate (`gate-workflow` empty) and its release check reads no team (`read-team` empty), so it
+# runs the prep, the cut, the candidate test, the check and the record, and its push to `main` runs nothing here.
+#
 # Nothing of the repo's is run in the first job: its workflow files and `.github/shipyard.yml` are read with git, as data. The
 # event's values reach the command as environment variables, never in a shell line.
 
@@ -169,6 +174,8 @@ jobs:
       ci-workflows: ${{ steps.route.outputs.ci-workflows }}
       record-note: ${{ steps.route.outputs.record-note }}
       check-wait-minutes: ${{ steps.route.outputs.check-wait-minutes }}
+      gate-workflow: ${{ steps.route.outputs.gate-workflow }}
+      read-team: ${{ steps.route.outputs.read-team }}
       tag-signal: ${{ steps.route.outputs.tag-signal }}
       tag-from-shipped: ${{ steps.route.outputs.tag-from-shipped }}
       build-image: ${{ steps.route.outputs.build-image }}
@@ -666,7 +673,8 @@ jobs:
     uses: ./.github/workflows/release-check.yml
     with:
       approvers: ${{ needs.route.outputs.approvers }}
-      read-team: true
+      # Every kind's check reads the team in its `release` environment, but a plugin's: it has none (the route job's `read-team`).
+      read-team: ${{ needs.route.outputs.read-team == 'true' }}
     secrets:
       # To make the token that reads the approver team; its value is the release environment's.
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -750,9 +758,10 @@ jobs:
       required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
-      # The record starts the ask (on the default branch) and the gate (on main) through this same fixed file.
+      # The record starts the ask (on the default branch) and the gate (on main) through this same fixed file. A plugin's gate is
+      # turbot/shipyard's (the route job's `gate-workflow` is empty), so its record starts none here.
       ask-workflow: shipyard-release.yml
-      gate-workflow: shipyard-release.yml
+      gate-workflow: ${{ needs.route.outputs.gate-workflow }}
       # The same as the gate's, so the two count alike (docs/release-gate.md): a record's own check is never judged.
       ignore-checks: record / record
 
@@ -840,7 +849,7 @@ jobs:
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
       ask-workflow: shipyard-release.yml
-      gate-workflow: shipyard-release.yml
+      gate-workflow: ${{ needs.route.outputs.gate-workflow }}
       ignore-checks: record / record
 
   # Enters the `slack` environment, which allows the default branch only.
@@ -1190,6 +1199,7 @@ jobs:
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
     permissions:
+      actions: read          # the runs the results name, read again from GitHub before anything is posted
       contents: read
       pull-requests: write   # the comment on the release PR that keeps the report from posting twice
       issues: read
