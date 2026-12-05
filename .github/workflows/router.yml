@@ -409,6 +409,11 @@ jobs:
   #     carried range, which made no branch);
   #   - after a cut that prepared a release PR again: the PR's new head, from the `prepared-again` artifact;
   #   - on a release PR's event or a `record` dispatch whose head has no test (the route job's `test` is `none`).
+  # After the first case's test, the job reads the branch's tip. The fleet's hook opens the release PR from the `release-pr` artifact
+  # only when the branch's tip is the artifact's `sha`, and the test may push production-plan commits above the commit the cut made
+  # (lib/candidate-test.js). When every commit above the cut's is one, the job uploads `release-pr` again (`overwrite: true`) with
+  # `sha` set to the tip and `branch`, `title` and `body.md` as the cut wrote them; any other commit leaves the artifact as it is and
+  # the job warns, naming the commit, so the hook refuses a branch with code no test saw. The other two cases change nothing about it.
   # One group per repo, never cancelling: the route job's read and this job's `pending` are a read then a write, so two runs could
   # both find no test; queued here, the second finds the first's status and starts nothing. The cut case's branch is known only
   # inside the job, so the group is the repo's, as the cut's is.
@@ -475,6 +480,7 @@ jobs:
           persist-credentials: false
 
       - name: Start the candidate test and wait for it
+        id: test
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -486,6 +492,7 @@ jobs:
           NO_RECORD: ${{ needs.route.outputs.test-no-record }}
         run: |
           fail() { echo "::error title=Candidate test::$1"; exit 2; }
+          cut_made=false
           if [[ -n "$AGAIN_PR" ]]; then
             # A cut that prepared a release PR again: its new head, which the cut wrote, on the PR's branch.
             [[ "$AGAIN_PR" =~ ^[1-9][0-9]*$ ]] || fail "the prepared-again PR is not a number, so no candidate test was started"
@@ -498,6 +505,7 @@ jobs:
             node shipyard/bin/shipyard run-artifact --run "$GITHUB_RUN_ID" --name release-pr --dir "$RUNNER_TEMP/release-pr"
             branch=$(cat "$RUNNER_TEMP/release-pr/branch")
             sha=$(cat "$RUNNER_TEMP/release-pr/sha")
+            cut_made=true
           else
             # A release PR's event or a `record` dispatch: the head the route job read, which has no test.
             branch="$HEAD_REF"
@@ -510,6 +518,35 @@ jobs:
           if [[ "$NO_RECORD" == true ]]; then args+=(--no-record); fi
           node shipyard/bin/shipyard candidate-test "${args[@]}" || fail "the candidate test of $branch at ${sha:0:7} could not be started or read: the line above says why"
           cat "$RUNNER_TEMP/candidate-test"
+          if [[ "$cut_made" == true ]]; then
+            # The test may have pushed production-plan commits above the cut's commit, and the hook opens the release PR only when the
+            # branch's tip is the artifact's `sha`. `--tip` writes the tip into the downloaded `sha` file when only plan commits are above
+            # the cut's, and the next step uploads the artifact again. A tip it cannot read changes nothing: the artifact stays the cut's.
+            if node shipyard/bin/shipyard candidate-test --tip --branch "$branch" --sha "$sha" --dir "$RUNNER_TEMP/release-pr" --out "$RUNNER_TEMP/release-tip"; then
+              moved=$(sed -n 's/^moved=//p' "$RUNNER_TEMP/release-tip")
+              why=$(sed -n 's/^why=//p' "$RUNNER_TEMP/release-tip")
+              if [[ "$moved" == true ]]; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
+              if [[ -n "$why" ]]; then echo "::warning title=Release PR::$why; the release-pr artifact stays at the cut's commit, so the hook refuses the branch"; fi
+            else
+              echo "::warning title=Release PR::could not read the tip of $branch after the candidate test, so the release-pr artifact stays at the cut's commit: the line above says why"
+            fi
+          fi
+
+      # The four files the hook reads, as the cut wrote them, with `sha` the branch's tip after the test. The artifact's name, files
+      # and meaning do not change, so the fleet's hook does not either.
+      - name: Upload the release-pr artifact again
+        if: steps.test.outputs.moved == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-pr
+          path: |
+            ${{ runner.temp }}/release-pr/branch
+            ${{ runner.temp }}/release-pr/sha
+            ${{ runner.temp }}/release-pr/title
+            ${{ runner.temp }}/release-pr/body.md
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
 
   # The candidate's results, which the record reads from this run: a Go CLI's build and tests, or a Go library's tests and the
   # build of its main consumer. A review builds nothing: its record reads the run the page already names. Nor does a run that

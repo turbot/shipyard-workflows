@@ -68,7 +68,7 @@
       }
     },
     "groups": {
-      "description": "The group of each PR in the range, under one of the six labels of the release notes or Internal: every PR in exactly one group. A group with no PRs may be left out. The CHANGELOG section lists the PRs of each label, and leaves Internal out.",
+      "description": "The group of each PR in the range, under one of the seven labels of the release notes or Internal: every PR in exactly one group. The seventh, Infrastructure, is only for a private service with no changelog page (lint-prep checks it). A group with no PRs may be left out. The CHANGELOG section lists the PRs of each label, and leaves Internal out.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -90,13 +90,16 @@
         "Requirements": {
           "$ref": "#/$defs/prList"
         },
+        "Infrastructure": {
+          "$ref": "#/$defs/prList"
+        },
         "Internal": {
           "$ref": "#/$defs/prList"
         }
       }
     },
     "notes": {
-      "description": "The release notes, for users: public text with no internal term, private link or path into the product's source. A file a user edits (`pg_hba.conf`) may be named. They show the title, the summary, then the items: under their labels, in the order of the six, unless every item has the same kind and it is neither Before you upgrade nor Security, when the bullets show alone. The reference block, when there is one, comes last.",
+      "description": "The release notes, for users: public text with no internal term, private link or path into the product's source. A file a user edits (`pg_hba.conf`) may be named. They show the title, the summary, then the items: under their labels, in the order of the seven, unless every item has the same kind and it is none of Before you upgrade, Security and Infrastructure, when the bullets show alone. The reference block, when there is one, comes last.",
       "type": "object",
       "required": [
         "title",
@@ -128,14 +131,15 @@
             "additionalProperties": false,
             "properties": {
               "kind": {
-                "description": "The item's label, one of the six, in the order they show.",
+                "description": "The item's label, one of the seven, in the order they show. The seventh, Infrastructure, is only for a private service with no changelog page.",
                 "enum": [
                   "Before you upgrade",
                   "Security",
                   "What's new",
                   "Improvements",
                   "Bug fixes",
-                  "Requirements"
+                  "Requirements",
+                  "Infrastructure"
                 ]
               },
               "name": {

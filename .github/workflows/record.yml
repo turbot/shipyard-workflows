@@ -414,11 +414,13 @@ jobs:
           else
             source=$(jq -r .build.source "$RUNNER_TEMP/results/results.json")
           fi
+          # A check run is finished when its status is completed, or when it has a conclusion and a completed_at: GitHub can leave the
+          # status of a run that ended at in_progress (lib/check-run.js says the same).
           unfinished() {
             gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?per_page=100" \
               | jq -r --arg run "$GITHUB_RUN_ID" --arg ignore "$IGNORE_CHECKS" '
                   ($ignore | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $skip
-                  | .check_runs[] | select(.status != "completed")
+                  | .check_runs[] | select(.status != "completed" and ((.conclusion // "") == "" or (.completed_at // "") == ""))
                   | select(((.details_url // "") | contains("/actions/runs/" + $run + "/")) | not)
                   | select(.name as $n | ($skip | index($n)) | not)
                   | select(.name != "shipyard/release")
@@ -663,8 +665,7 @@ jobs:
       # started after that time. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
       # there is no check to wait for (a repo that has none): neither waits. A check that does not answer in time is named, and the
       # record goes on with the status it has: a record run again once the check has run reads the new one.
-      # The check posts `release-check` beside `shipyard/release-check` for now (#842), and a run of an earlier Shipyard posts only that one: the
-      # newest of the two is the answer.
+      # Only `shipyard/release-check` is read (#847): a head with only the old unprefixed status has no release check.
       - name: Wait for the release check's answer
         shell: bash
         env:
@@ -704,7 +705,7 @@ jobs:
           while :; do
             # Each read on its own: a GitHub error stops the job, never "no status".
             statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \
-              --jq '.[] | select(.context == "shipyard/release-check" or .context == "release-check") | [.created_at, .state, ((.description // "") | gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end), (.target_url // "")] | @tsv') \
+              --jq '.[] | select(.context == "shipyard/release-check") | [.created_at, .state, ((.description // "") | gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end), (.target_url // "")] | @tsv') \
               || fail "could not read the commit statuses of ${head:0:7}"
             newest=$(printf '%s\n' "$statuses" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
             if [[ -z "$newest" && -z "$CHECK_SINCE" ]]; then
@@ -951,8 +952,7 @@ jobs:
       # started after that time. With neither time there is nothing new to judge, and with no `check-since` and no such status on the head
       # there is no check to wait for (a repo that has none): neither waits. A check that does not answer in time is named, and the
       # record goes on with the status it has: a record run again once the check has run reads the new one.
-      # The check posts `release-check` beside `shipyard/release-check` for now (#842), and a run of an earlier Shipyard posts only that one: the
-      # newest of the two is the answer.
+      # Only `shipyard/release-check` is read (#847): a head with only the old unprefixed status has no release check.
       - name: Wait for the release check's answer for the review
         shell: bash
         env:
@@ -992,7 +992,7 @@ jobs:
           while :; do
             # Each read on its own: a GitHub error stops the job, never "no status".
             statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \
-              --jq '.[] | select(.context == "shipyard/release-check" or .context == "release-check") | [.created_at, .state, ((.description // "") | gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end), (.target_url // "")] | @tsv') \
+              --jq '.[] | select(.context == "shipyard/release-check") | [.created_at, .state, ((.description // "") | gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end), (.target_url // "")] | @tsv') \
               || fail "could not read the commit statuses of ${head:0:7}"
             newest=$(printf '%s\n' "$statuses" | sed '/^$/d' | LC_ALL=C sort | tail -n 1)
             if [[ -z "$newest" && -z "$CHECK_SINCE" ]]; then
