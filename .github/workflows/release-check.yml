@@ -53,9 +53,9 @@ on:
         type: string
         default: ''
       armed-label:
-        description: The label whose author drove a change.
+        description: The label whose author drove a change. Left empty, it is the fleet's ready label under either name.
         type: string
-        default: agent:ready
+        default: ''
       status-only:
         description: Set the status and end the run with success whatever the rules say. A check that could not run still fails the run.
         type: boolean

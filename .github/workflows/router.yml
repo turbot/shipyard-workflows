@@ -61,7 +61,8 @@
 # the tag's `ship-result`), and a Go library, whose tag is its publish, tags at the merge. The merge-back is a job of its own, after
 # the tag (the tag job is called with `merge-back: false`), so a merge-back that needs a person never fails the tag. A repo that owns
 # `tag` still gets the merge-back, which waits up to 45 minutes for that tag to appear. Where that tag comes only from the repo's
-# `/shipped` flow (its own tag.yml caller runs on a comment and passes no ship-result), a push that finds none in the wait ends well: that flow merges back itself. The announcement and the `afterShip`
+# `/shipped` flow (its own tag.yml caller runs on a comment, passes no ship-result and leaves merge-back on), the push does not wait: its merge-back ends well at once when
+# there is no tag, for that flow merges back itself. The announcement and the `afterShip`
 # workflows follow the tag this run made, or the one the merge-back found; a repo's own tag workflow also ends with a dispatch of
 # the action `announce` (README, "Owning a flow"), and announce.yml posts each output once per tag, so the two never post twice.
 # The formula. A Go CLI's Homebrew job follows the tag job's pass and never a tag that failed or was not made: it needs the tag and
@@ -610,7 +611,7 @@ jobs:
   # a PR that cannot merge. The record waits for its answer: `at` is the time it was started, and the record waits, bounded, for a
   # `shipyard/release-check` status on the head from a run that started after it (record.yml, `check-since`). Rule 9 (the approval) cannot pass
   # before a review: the check then sets `success` with `Waits for an approval (9)` (docs/release-check.md), and the record leaves that
-  # check out until the release PR has an approval and counts it as still running after one. A review builds no candidate; its check is started again and judges the approval. The check is a run
+  # check out until the release PR has an approval and counts it as still running after one (unless the check says it waits for one more approval, which the record names). A review builds no candidate; its check is started again and judges the approval. The check is a run
   # of its own, so a failing rule never fails this run, which the record names as its results.
   check-start:
     name: release-check
@@ -960,7 +961,8 @@ jobs:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   # Enters the `release` environment. After this run's tag job; or, for a repo that owns its tag, beside that tag, which the job
-  # waits up to 45 minutes to see (the tag job is skipped then, and a skipped job would skip this one without `!cancelled()`).
+  # waits up to 45 minutes to see (the tag job is skipped then, and a skipped job would skip this one without `!cancelled()`). A repo
+  # whose tag comes from `/shipped` alone is not waited for: that flow merges back itself, so this job ends at once.
   # A tag job that failed or one still to finish keeps it out: the merge-back follows the tag.
   merge-back:
     name: merge-back
@@ -980,7 +982,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/merge-back.yml
     with:
-      wait-for-tag-minutes: ${{ !contains(fromJSON(needs.route.outputs.flows), 'tag') && '45' || '0' }}
+      wait-for-tag-minutes: ${{ !contains(fromJSON(needs.route.outputs.flows), 'tag') && needs.route.outputs.tag-from-shipped != 'true' && '45' || '0' }}
       tag-from-shipped: ${{ needs.route.outputs.tag-from-shipped == 'true' }}
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

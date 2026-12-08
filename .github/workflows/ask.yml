@@ -51,10 +51,10 @@ on:
         required: false
         default: ''
       armed-label:
-        description: The label whose author counts as having driven a change. The same as the record workflow's.
+        description: The label whose author counts as having driven a change. The same as the record workflow's. Left empty, it is the fleet's ready label under either name.
         type: string
         required: false
-        default: agent:ready
+        default: ''
     secrets:
       SHIPYARD_SLACK_BOT_TOKEN:
         description: The Slack app's bot token, passed by name as the secret of the same name (docs/release-ask.md). Its value is the org secret of that name, visible to the selected repos, and only the ask job reads it. A secret the caller does not pass is empty here.

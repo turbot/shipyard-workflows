@@ -50,10 +50,10 @@ on:
         required: false
         default: ''
       armed-label:
-        description: The label whose author counts as having driven a change. The same as the record workflow's.
+        description: The label whose author counts as having driven a change. The same as the record workflow's. Left empty, it is the fleet's ready label under either name.
         type: string
         required: false
-        default: agent:ready
+        default: ''
       changelog:
         description: The product's changelog, relative to the repo. The same as the record workflow's.
         type: string
