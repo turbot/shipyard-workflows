@@ -1,6 +1,6 @@
 # The central release start: runs `shipyard schedule` once, as the Start App, for every release repo of the
 # org (each repo with the `release_area` property). Each run decides which repos are due this hour, runs the
-# exact check of each due one and files its prep job; with `repo`, it starts that one repo now, whatever the time.
+# exact check of each due one and files its prep job; with `repo`, it starts the repos it names now, whatever the time.
 # From Sunday to Tuesday the hourly run also makes the week's `Release report` issue when it is missing. A run that is
 # not for one repo also looks for repos on `.github/shipyard.yml` that have no `release_area` property: it fails and,
 # in `live` mode, Shipyard's bot posts their names to #shipyard-dev (docs/release-schedule.md).
@@ -12,7 +12,9 @@
 # person approved in a release, never a branch's or a PR's.
 #
 #   inputs.mode   shadow (decide, check and log; file nothing) or live (file, for a repo on .github/shipyard.yml)
-#   inputs.repo   empty: every release repo, as the hourly run does. <owner>/<name>: start that repo now
+#   inputs.repo   empty: every release repo, as the hourly run does. <owner>/<name>: start that repo now. Several, as
+#                 <owner>/<name>,<owner>/<name> (commas, spaces or new lines): one run starts each; a name that is not a
+#                 release repo is refused by name and the others still start. To start several repos, name them in one run.
 #
 # The job runs in the caller's `start` environment, which allows the caller's default branch only. That
 # environment holds the App's ID (the variable `START_APP_ID`) and its key (`START_APP_PRIVATE_KEY`), which
@@ -33,7 +35,7 @@ on:
         type: string
         required: true
       repo:
-        description: Start this one release repo now, whatever the time, as <owner>/<name>. Empty decides every release repo of the org, as the hourly run does.
+        description: Start these release repos now, whatever the time, as <owner>/<name>, several separated by commas or spaces. Empty decides every release repo of the org, as the hourly run does.
         type: string
         required: false
         default: ''
@@ -52,10 +54,13 @@ jobs:
     name: schedule
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # One run at a time, so an hourly run and a run by hand cannot both file a prep job for the same start.
-    # A run that comes while one runs waits; GitHub keeps one waiting run, so a newer one replaces it.
+    # GitHub keeps one waiting run for a concurrency group and cancels the older one when a newer comes, with no message. So
+    # only the runs that do the same work share a group: the hourly run and a by-hand run left empty (a newer one replaces a
+    # waiting one, and does all it would have). A by-hand run for named repos gets a group of its own, so it never waits behind
+    # another run and never cancels one. Two runs that reach the same due repo at once file one job: the start's own check
+    # keeps the job on the newer commit (at the same commit, the lower number) and closes the other (docs/release-start.md).
     concurrency:
-      group: shipyard-schedule-${{ github.repository }}
+      group: shipyard-schedule-${{ github.repository }}-${{ inputs.repo == '' && 'all' || github.run_id }}
       cancel-in-progress: false
     # The caller's: START_APP_ID and START_APP_PRIVATE_KEY, on the default branch only (docs/release-start.md).
     environment: start
@@ -85,7 +90,9 @@ jobs:
             exit 1
           fi
           [[ "$MODE" == shadow || "$MODE" == live ]] || { echo "::error title=Release schedule::mode must be shadow or live"; exit 2; }
-          [[ -z "$REPO" || "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] || { echo "::error title=Release schedule::repo must be <owner>/<name>, or empty"; exit 2; }
+          # One or more <owner>/<name>, separated by commas, spaces or new lines. Only the characters of a name and its separators
+          # pass here; each name is checked by the command, which refuses a bad one by name and starts the others.
+          [[ -z "$REPO" || "$REPO" =~ ^[A-Za-z0-9._/,[:space:]-]{1,2000}$ ]] || { echo "::error title=Release schedule::repo must be <owner>/<name>, several separated by commas or spaces, or empty"; exit 2; }
           missing=()
           [ -n "$APP_ID" ] || missing+=("the variable START_APP_ID is not set in the start environment")
           [ "$HAS_KEY" = "true" ] || missing+=("the secret START_APP_PRIVATE_KEY is not set in the start environment, or the caller does not pass it by name")
@@ -168,3 +175,16 @@ jobs:
             [ "$status" -ne 0 ] || status=$report
           fi
           exit "$status"
+
+      # A run cancelled while it runs (a person, or GitHub) stops with some repos started and some not. Say so on the run's page,
+      # where its owner looks, and say what to do. A run cancelled while it waits runs no step at all, which is why a run for
+      # named repos never waits behind another (the concurrency group above).
+      - name: Say so when the run is cancelled
+        if: cancelled()
+        shell: bash
+        run: |
+          msg="this run was cancelled before it finished, so a repo it was asked to start may not have been started. Check the log of the step above for the repos it did start, and start the others again"
+          echo "::error title=Release schedule::${msg}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '### Release schedule\n\n- cancelled: %s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
