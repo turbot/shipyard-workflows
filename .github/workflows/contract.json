@@ -205,6 +205,10 @@
       ],
       "secrets": [],
       "jobs": {
+        "announce": {
+          "contents": "read",
+          "id-token": "write"
+        },
         "branch": {
           "contents": "read",
           "id-token": "write"
@@ -599,6 +603,11 @@
           "contents": "read",
           "id-token": "write",
           "pull-requests": "read"
+        },
+        "ship-hook": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write"
         },
         "shipped": {
           "actions": "write",

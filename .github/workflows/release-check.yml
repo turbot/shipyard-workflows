@@ -1,4 +1,4 @@
-# The release check's status on every PR into `main` and `main-*`: the eleven rules of a release
+# The release check's status on every PR into `main` and `main-*`: the twelve rules of a release
 # candidate (docs/release-check.md). It sets the commit status `shipyard/release-check` on the PR's head.
 #
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to

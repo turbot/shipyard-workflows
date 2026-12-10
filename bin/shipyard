@@ -15,6 +15,7 @@ const STEPS = {
   record: () => require('../lib/record-command'),
   'release-gate': () => require('../lib/release-gate-command'),
   'hub-due': () => require('../lib/hub-due-command'),
+  'hub-announce': () => require('../lib/hub-announce-command'),
   ask: () => require('../lib/ask-command'),
   tag: () => require('../lib/tag-command'),
   comment: () => require('../lib/comment-command'),
@@ -46,6 +47,8 @@ const STEPS = {
   'release-branch': () => require('../lib/release-branch-command'),
   'after-ship': () => require('../lib/after-ship-command'),
   'after-ship-report': () => require('../lib/after-ship-report-command'),
+  'ship-hook': () => require('../lib/ship-hook-command'),
+  'ship-version': () => require('../lib/ship-version-command'),
 };
 
 async function main(argv) {

@@ -14,7 +14,7 @@
   "additionalProperties": false,
   "properties": {
     "format": {
-      "description": "The version of this format. Formats 1 and 2 are no longer read: write format 3 (docs/prep-file.md says what moved). Format 4, $defs/format4, is read beside it: one headline and one list of changes.",
+      "description": "The version of this format. Write format 4, $defs/format4: one headline and one list of changes (docs/prep-file.md says what moved). Formats 1 and 2 are no longer read, and a new cut refuses format 3; a release already cut in format 3 is still read.",
       "const": 3
     },
     "level": {

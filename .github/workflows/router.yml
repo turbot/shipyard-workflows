@@ -336,6 +336,18 @@ jobs:
             elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/test-shipped.err"; then
               fail "could not tell whether $default holds .github/workflows/test-shipped.yml, so no flow runs"
             fi
+            # The repo's own deploy, `.github/workflows/ship.yml`, is the pushed release branch's (the `ship-hook` job starts that
+            # branch's copy, where the release environment admits it), so that branch's file is the one asked for. 200 adds the
+            # switch, 404 nothing, any other answer runs no flow: a tag must never be made without the ship it waits on. Only a
+            # release branch (`main`, `main-<x>`, `main-<x.y>`) can run the hook, so no other push asks.
+            if [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/main-* ]]; then
+              pushed="${GITHUB_REF#refs/heads/}"
+              if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/ship.yml" --method GET -f ref="$pushed" --jq .type > "$RUNNER_TEMP/ship-hook.out" 2> "$RUNNER_TEMP/ship-hook.err"; then
+                args+=(--ship-hook)
+              elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/ship-hook.err"; then
+                fail "could not tell whether ${pushed:0:80} holds .github/workflows/ship.yml, so no flow runs"
+              fi
+            fi
           fi
           node shipyard/bin/shipyard route "${args[@]}" > "$RUNNER_TEMP/route.json" || fail "shipyard route could not decide, so no flow runs: the line above says why"
           DECISION="$RUNNER_TEMP/route.json" node - <<'JS'
@@ -1188,12 +1200,88 @@ jobs:
       platform: ${{ needs.route.outputs.platform }}
       siblings: ${{ needs.route.outputs.siblings }}
 
-  # Enters the `release` environment, which allows `main` and `main-<x.y>` only. A Go CLI tags only once its ship job passed; a Go
-  # library, whose tag is the publish, tags at the merge. The merge-back is the job below, so a failed merge-back never fails this
-  # one.
+  # A service, docs site or Shipyard-kind repo's own deploy (#961): `.github/workflows/ship.yml` on the pushed release branch, for a
+  # repo that owns neither ship nor tag (the route job's `ship-hook` flow). `shipyard ship-hook` takes a run of that file at the
+  # merge commit that passed or is still running, else starts one on the branch with this job's own token, and waits up to 120
+  # minutes for it; the job passes only when a run at the merge commit passed, and the tag job below tags only then. Its outputs
+  # are that run and `release-assets` when the run uploaded it, which the tag job attaches to the Release from that run. A failed
+  # ship fails this job and nothing is tagged; running the job again takes a run of ship.yml that has since passed, or starts
+  # another (no second deploy of a passed run). The job reads no file of the repo's and runs none of its code: it runs Shipyard's
+  # own code, at the commit this workflow is. It carries the tag job's actor check, so no other bot starts a deploy.
+  ship-hook:
+    name: ship-hook
+    needs: route
+    if: >-
+      !cancelled()
+      && needs.route.result == 'success'
+      && contains(fromJSON(needs.route.outputs.flows), 'ship-hook')
+      && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 135   # the ship's 120 minutes, up to 10 for its run to show up, and the rest of the job
+    permissions:
+      contents: read     # check out shipyard
+      actions: write     # start the branch's ship.yml, and read its run and its artifacts
+      id-token: write    # learn which commit of this workflow is running (job_workflow_sha)
+    outputs:
+      run: ${{ steps.ship.outputs.run }}
+      assets: ${{ steps.ship.outputs.assets }}
+    steps:
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/router.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows router.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Ship hook::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # Inputs reach the command as environment, never as shell text. Exit 1 is a ship that did not pass at the merge commit.
+      - name: Run the repo's ship.yml and wait for it
+        id: ship
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          node shipyard/bin/shipyard ship-hook --branch "$BRANCH" --sha "$SHA" --out "$GITHUB_OUTPUT"
+
+  # Enters the `release` environment, which allows `main` and `main-<x.y>` only. A Go CLI tags only once its ship job passed, and a
+  # repo with the ship hook once its `ship-hook` job passed, with the files that run uploaded; a Go library, whose tag is the
+  # publish, tags at the merge. The merge-back is the job below, so a failed merge-back never fails this one.
   tag:
     name: tag
-    needs: [route, ship]
+    needs: [route, ship, ship-hook]
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -1203,7 +1291,7 @@ jobs:
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
       && (needs.route.outputs.tag-signal == 'merge'
-      || (needs.route.outputs.tag-signal == 'ship-job' && needs.ship.result == 'success'))
+      || (needs.route.outputs.tag-signal == 'ship-job' && (needs.ship.result == 'success' || needs.ship-hook.result == 'success')))
     permissions:
       contents: read
       pull-requests: read
@@ -1212,11 +1300,14 @@ jobs:
     uses: ./.github/workflows/tag.yml
     with:
       signal: ${{ needs.route.outputs.tag-signal }}
-      ship-result: ${{ needs.route.outputs.tag-signal == 'ship-job' && needs.ship.result || '' }}
+      # The ship job's result that lets it tag: the `ship-hook` job's with the hook, else the Go CLI's `ship` job's.
+      ship-result: ${{ needs.route.outputs.tag-signal == 'ship-job' && (contains(fromJSON(needs.route.outputs.flows), 'ship-hook') && needs.ship-hook.result || needs.ship.result) || '' }}
       floating-major: ${{ needs.route.outputs.floating-major == 'true' }}
       merge-back: false
       product: ${{ needs.route.outputs.product }}
-      assets: ${{ needs.route.outputs.assets }}
+      # The hook's files come from the run of ship.yml that passed, by its id; a hook run with none, and every other kind, as before.
+      assets: ${{ needs.ship-hook.outputs.assets || needs.route.outputs.assets }}
+      assets-run-id: ${{ needs.ship-hook.outputs.assets && needs.ship-hook.outputs.run || '' }}
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
