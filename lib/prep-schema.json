@@ -14,7 +14,7 @@
   "additionalProperties": false,
   "properties": {
     "format": {
-      "description": "The version of this format. Formats 1 and 2 are no longer read: write format 3 (docs/prep-file.md says what moved).",
+      "description": "The version of this format. Formats 1 and 2 are no longer read: write format 3 (docs/prep-file.md says what moved). Format 4, $defs/format4, is read beside it: one headline and one list of changes.",
       "const": 3
     },
     "level": {
@@ -383,6 +383,152 @@
     }
   },
   "$defs": {
+    "format4": {
+      "description": "Format 4 of the prep file: one headline and one list of changes, from which every message renders. It has no notes.title, notes.items, report.headline or report.changes: the headline and the changes replace them. Every other field is the field of format 3 by that name. docs/prep-file.md explains each field.",
+      "type": "object",
+      "required": [
+        "format",
+        "level",
+        "groups",
+        "headline",
+        "changes",
+        "notes",
+        "report"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "description": "The version of this format.",
+          "const": 4
+        },
+        "level": {
+          "$ref": "#/properties/level"
+        },
+        "groups": {
+          "$ref": "#/properties/groups"
+        },
+        "headline": {
+          "description": "What the release does, 8 words or fewer: the one headline every message shows. There is no second one.",
+          "$ref": "#/$defs/text"
+        },
+        "changes": {
+          "description": "Each change of the release, the main point first, with no cap: every message shows it from here. Its kind sets the label it shows under; the order of the file sets the order within one label. A new cut whose every PR is grouped Internal may hold none (lint-prep checks it), unless the release check asks for notes.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "before",
+              "after",
+              "text",
+              "covers"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "The change's label, one of the seven, in the order they show: the label of the PRs it covers. The seventh, Infrastructure, is only for a private service with no changelog page.",
+                "enum": [
+                  "Before you upgrade",
+                  "Security",
+                  "What's new",
+                  "Improvements",
+                  "Bug fixes",
+                  "Requirements",
+                  "Infrastructure"
+                ]
+              },
+              "name": {
+                "description": "A short name for the change, 2 to 4 words. Every change of a kind other than Before you upgrade has one.",
+                "$ref": "#/$defs/text",
+                "maxLength": 60
+              },
+              "before": {
+                "description": "What a person had or saw before this release, in plain words: the approver's Before cell.",
+                "$ref": "#/$defs/text"
+              },
+              "after": {
+                "description": "What they have now, in plain words: the approver's Now cell, so do not start with Now.",
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "description": "The change, as users read it: 300 characters or fewer, unless its kind is Before you upgrade, when it starts with its condition (If, When, Before, Once or Only).",
+                "$ref": "#/$defs/text"
+              },
+              "covers": {
+                "description": "The PRs in the range this change is about.",
+                "$ref": "#/$defs/prList",
+                "minItems": 1
+              },
+              "ifWrong": {
+                "description": "Infrastructure only, and required there: what customers would notice if the change went wrong, such as \"Scheduled pipelines would start late.\"",
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        },
+        "notes": {
+          "description": "What the release notes hold besides the changes: the summary and the optional reference block. Public text, as in format 3.",
+          "type": "object",
+          "required": [
+            "summary"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "summary": {
+              "$ref": "#/properties/notes/properties/summary"
+            },
+            "reference": {
+              "$ref": "#/properties/notes/properties/reference"
+            }
+          }
+        },
+        "report": {
+          "description": "The release manager's words for the release PR's page, as in format 3, without the headline and the changes: those are the prep's own headline and changes.",
+          "type": "object",
+          "required": [
+            "safety",
+            "risks",
+            "undo",
+            "managerNotes"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "ask": {
+              "$ref": "#/properties/report/properties/ask"
+            },
+            "checkFirst": {
+              "description": "Optional: what the approver must check before approving, in one sentence. Leave it out when there is nothing to check.",
+              "$ref": "#/$defs/text"
+            },
+            "safety": {
+              "$ref": "#/properties/report/properties/safety"
+            },
+            "risks": {
+              "$ref": "#/properties/report/properties/risks"
+            },
+            "undo": {
+              "$ref": "#/properties/report/properties/undo"
+            },
+            "internal": {
+              "$ref": "#/properties/report/properties/internal"
+            },
+            "managerNotes": {
+              "$ref": "#/properties/report/properties/managerNotes"
+            },
+            "duringDeploy": {
+              "$ref": "#/properties/report/properties/duringDeploy"
+            },
+            "personSteps": {
+              "$ref": "#/properties/report/properties/personSteps"
+            },
+            "urgent": {
+              "$ref": "#/properties/report/properties/urgent"
+            }
+          }
+        }
+      }
+    },
     "text": {
       "description": "Text with at least one character that is not a space.",
       "type": "string",

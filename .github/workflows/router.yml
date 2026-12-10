@@ -5,10 +5,12 @@
 #
 #   dispatch `prep`                     prep (prep.yml), then cut (cut.yml), on the default branch (with `args.patch` and `args.fixes`,
 #                                       a patch: the cut of those fixes from the tip of the base; with `args.trigger`, how the prep job
-#                                       started, which lets the cut carry a daily or weekly range of Internal changes); after a cut that prepared an
+#                                       started, which lets the cut carry a scheduled range of Internal changes); after a cut that prepared an
 #                                       open release PR again, the record's prepared-again mode (record.yml), which puts the new
 #                                       page on that PR or answers the refusal; for a repo with its own candidate test, after a cut
-#                                       that made a release branch or prepared a release PR again, that test (candidate-test)
+#                                       that made a release branch or prepared a release PR again, that test (candidate-test).
+#                                       A cut that asked the release App for its branch (`branch-by: app`) is followed by the wait
+#                                       for it (branch-await, release-branch.yml), before any job that reads the branch
 #   PR into a release branch            the candidate by kind, and the start of the release check on the PR's base branch; then
 #                                       the record, which waits for that check. For a repo with its own candidate test, the test
 #                                       of a head that has none (candidate-test) and no record, or the record of a head whose test
@@ -19,13 +21,21 @@
 #                                       has none, or the record of a head whose test is done
 #   dispatch `check`                    the release check (release-check.yml), on `main` or `main-<x.y>`, in the `release` environment:
 #                                       the one run that reads the approver team, and so the one that counts a `/level`
+#   dispatch `recheck`                  one release PR's check, record and ask again (`args.pr`), on `main` or `main-<x.y>`: a check
+#                                       that failed on an older Shipyard, restarted by a `/recheck` comment (lib/comment-command.js) or a
+#                                       person. The start of the release check on the PR's base (check-start), as on a PR's event; then
+#                                       the record (record.yml with `recheck`), which waits up to 20 minutes for that check's answer and
+#                                       records the head from the release run the PR's page names, settling the draft, and starts the
+#                                       ask from its own step. No candidate is built, this run's own check job and ask job do not run,
+#                                       and a repo that owns its record gets the start of the check alone
 #   dispatch `gate`                     the release gate (release-gate.yml), on `main`
 #   dispatch `ask`                      the Slack ask (ask.yml), on the default branch
 #   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml), then tag (tag.yml), then the merge-back
 #                                       (merge-back.yml), a go-cli's Homebrew formula (homebrew.yml), the changelog page, the
 #                                       announcement (announce.yml) and the repo's `afterShip` workflows and `test-shipped.yml`
 #   dispatch `shipped`                  the tag (tag.yml) for a `/shipped` comment, on the release PR's base branch, then the announcement
-#   dispatch `reship`                   the cut of a re-ship (cut.yml), on the default branch; none for a repo that owns its cut
+#   dispatch `reship`                   the cut of a re-ship (cut.yml), on the default branch, and the wait for its branch as after a
+#                                       cut (branch-await); none for a repo that owns its cut
 #   dispatch `prerelease`               a prerelease's start (prerelease.yml), the start of its build on the work branch and the wait for
 #                                       it (prerelease-build.yml), then its publish, on `main` or `main-<x.y>`
 #   dispatch `prerelease-files`         the build of a prerelease's files by kind (a go-cli's, go-cli-prerelease-build.yml), on the
@@ -36,6 +46,15 @@
 #                                       dispatches it, once the workflows it started have ended
 #   dispatch `prepare-again`            a `/prepare-again` request on an open release PR (prepare-again.yml), on its base branch:
 #                                       checks it, files a prep job for the release and replies on the PR
+#   dispatch `branch`                   the release branch a cut run asked for (`shipyard release-branch --place`), placed with the
+#                                       release App's token on `main` or `main-<x.y>`, in the `release` environment; the asking run's
+#                                       branch-await job dispatches it
+#
+# The release branch (#929). The cut and the re-ship make the release commits with the job's own token; who writes the ref is the
+# route job's `branch-by`: `app` where `main` holds this fixed file and `.github/shipyard.yml` (the `branch` job runs there) and for
+# a plugin (turbot/shipyard's hub step places it), else `token`, the cut's own write, as before. Under `app` the cut uploads a
+# request, and the branch-await job asks for the branch and waits; every job that reads the branch or its PR needs it, and runs
+# only once it succeeded or was not needed. Only the `branch` job, on `main` in the `release` environment, holds the key.
 #
 # The ask after a record is not run here: the record starts it, once it writes SHIP, by dispatching `shipyard-release.yml` with
 # the action `ask` on the default branch, where the `slack` environment lets it run, and the gate the same way on `main`
@@ -103,7 +122,7 @@
 # Each job asks only for what the workflow it calls needs; the workflow-level grant is none, so a job that named none would get
 # none. The secrets come by name, never `secrets: inherit`, and a secret a repo lacks arrives empty; each job passes on only the
 # one its workflow reads. Each job that enters an environment (the ask and the afterShip report, `slack`; the gate, the tag, the merge-back, a
-# prerelease, a `/prepare-again` request and the release check, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
+# prerelease, a `/prepare-again` request, the release check and the placing of a release branch, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
 # started by the record's own token (`github-actions[bot]`), the fleet's Apps or a person, never another bot. The bots are named
 # by user ID (`github.actor_id`; `ACTOR_IDS` in lib/openers.js holds the IDs), so a renamed App needs no change here and an
 # account that takes an old login is not trusted. A run that is run again is run again by the account that started it or by a
@@ -148,7 +167,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read   # check out the repo's files at the event's commit, as data, and read the repo's area and default branch
+      contents: read   # check out the repo's files at the event's commit, as data, read the repo's area and default branch, and a release PR's head's workflow files
       id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
       statuses: read   # the shipyard/candidate-test status on a release PR's head, for a repo with its own candidate test
       actions: read    # the test run that status links to
@@ -158,6 +177,7 @@ jobs:
       comment: ${{ steps.route.outputs.comment }}
       prepare-again-note: ${{ steps.route.outputs.prepare-again-note }}
       head: ${{ steps.route.outputs.head }}
+      base: ${{ steps.route.outputs.base }}
       head-ref: ${{ steps.route.outputs.head-ref }}
       test: ${{ steps.route.outputs.test }}
       test-run: ${{ steps.route.outputs.test-run }}
@@ -210,6 +230,9 @@ jobs:
       pre-kind: ${{ steps.route.outputs.pre-kind }}
       pre-build: ${{ steps.route.outputs.pre-build }}
       pre-tag: ${{ steps.route.outputs.pre-tag }}
+      branch-by: ${{ steps.branch.outputs.branch-by }}
+      plugin: ${{ steps.branch.outputs.plugin }}
+      branch-run: ${{ steps.route.outputs.branch-run }}
     steps:
       # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
       # workflow, which is the commit of shipyard to run.
@@ -269,6 +292,9 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_ACTION: ${{ github.event.action }}
+          SENDER_ID: ${{ github.event.sender.id }}
+          SENDER: ${{ github.event.sender.login }}
         run: |
           fail() { echo "::error title=Release router::$1"; exit 2; }
           # One read of the repo: the default branch and area, and the description, homepage and license that a Go CLI's Homebrew
@@ -295,6 +321,13 @@ jobs:
           [ -z "$ARGS" ] || args+=(--args "$ARGS")
           [ -z "$BASE" ] || args+=(--base "$BASE")
           [ -z "$PR" ] || args+=(--pr "$PR")
+          # A PR event's action and its sender, by account ID (#929 decision 12): a `synchronize` the area's release App sent (it moved
+          # the head for the run that asked it to, which records it) runs no flow. The login words the message only.
+          if [ "$EVENT" = pull_request ]; then
+            [ -z "$PR_ACTION" ] || args+=(--pr-action "$PR_ACTION")
+            [ -z "$SENDER_ID" ] || args+=(--sender-id "$SENDER_ID")
+            [ -z "$SENDER" ] || args+=(--sender "$SENDER")
+          fi
           # The `after-ship` job starts the repo's `test-shipped.yml` on the default branch, so that branch's file is the one asked for, not
           # the pushed release commit's (a patch release is cut from the tip of `main`, which may not hold it). Only a push runs the job.
           if [ "$EVENT" = push ]; then
@@ -320,28 +353,51 @@ jobs:
             if (/[\r\n]/.test(value)) throw new Error(`${name} holds a line break`);
             lines.push(`${name}=${value}`);
           }
+          // A `branch` dispatch's asking run, which the command checked is a positive whole number and the only key of args.
+          if (d.flows.includes('branch')) {
+            if (!Number.isSafeInteger(d.args.run) || d.args.run < 1) throw new Error('args.run is not a run id');
+            lines.push(`branch-run=${d.args.run}`);
+          }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`);
-          fs.writeFileSync(`${process.env.DECISION}.pr`, d.flows.includes('record') || d.flows.includes('test-candidate') ? d.inputs.pr : '');
+          // A `recheck` reads its PR whatever it runs: its check is started on that PR's base (check-start).
+          fs.writeFileSync(`${process.env.DECISION}.pr`, d.flows.includes('record') || d.flows.includes('test-candidate') || (d.action === 'recheck' && d.flows.length) ? d.inputs.pr : '');
           fs.writeFileSync(`${process.env.DECISION}.test`, d.flows.includes('test-candidate') ? 'test' : '');
           fs.writeFileSync(`${process.env.DECISION}.norecord`, d.inputs['test-no-record'] === 'true' ? 'yes' : '');
           fs.writeFileSync(`${process.env.DECISION}.candidate`, d.inputs.candidate);
           JS
           # The candidate is built at the release PR's head: the event's, or, for a dispatch, the head GitHub holds now, and only
-          # for a release PR of this repo (a release/ branch of its own), as the event's own PR is held to in the jobs' if:.
+          # for a release PR of this repo (a release/ branch of its own), as the event's own PR is held to in the jobs' if:. A
+          # dispatch's PR's base is read with it, for a `recheck`, whose check is started there (check-start).
           head="$PR_HEAD"
           head_ref="$PR_HEAD_REF"
           head_repo="$PR_HEAD_REPO"
+          base=
           pr=$(cat "$RUNNER_TEMP/route.json.pr")
           if [[ -z "$head" && -n "$pr" ]]; then
-            pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '[.head.sha, .head.ref, (.head.repo.full_name // "")] | @tsv') \
+            pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '[.head.sha, .head.ref, (.head.repo.full_name // ""), .base.ref] | @tsv') \
               || fail "could not read #$pr, the release PR args.pr names, so no flow runs"
-            IFS=$'\t' read -r head head_ref head_repo <<< "$pull"
+            IFS=$'\t' read -r head head_ref head_repo base <<< "$pull"
             if [[ "$head_repo" != "$GITHUB_REPOSITORY" || "$head_ref" != release/* ]]; then
               fail "#$pr is not a release PR of this repo (its head is not a release/ branch of $GITHUB_REPOSITORY), so no flow runs"
             fi
           fi
           [[ -z "$head" || "$head" =~ ^[0-9a-f]{40}$ ]] || fail "the release PR's head is not a commit, so no flow runs"
           echo "head=$head" >> "$GITHUB_OUTPUT"
+          # A branch name on one line, or nothing: check-start holds it to main or main-<x.y> before it starts anything.
+          if [[ "$base" =~ ^[A-Za-z0-9._/-]{1,100}$ ]]; then echo "base=$base" >> "$GITHUB_OUTPUT"; fi
+          # The PR test workflows the record runs are the ones the release PR's head holds, read there through GitHub (text, never run),
+          # not the ones the event's ref holds: a `record` dispatch runs on the default branch, which may have moved a repo from `ci.yml`
+          # to `test-pr.yml` since the release branch was cut, and a PR event's checkout is the merge of the head into its base. The
+          # list the route step wrote is the answer for every run that records no PR; the line below overrides it, as the last write of
+          # an output wins. A head with no workflows folder lists none.
+          # A review runs no check, so it reads nothing here.
+          if [[ -n "$head" && "$EVENT" != pull_request_review && "$head_ref" =~ ^release/ && "$head_repo" == "$GITHUB_REPOSITORY" ]] \
+            && jq -e '.flows | index("record")' "$RUNNER_TEMP/route.json" > /dev/null; then
+            ci_workflows=$(node shipyard/bin/shipyard ci-workflows --repo "$GITHUB_REPOSITORY" --ref "$head") \
+              || fail "could not read the PR test workflows of the release PR's head, so no flow runs: the line above says why"
+            [[ "$ci_workflows" =~ ^[A-Za-z0-9._,-]*$ ]] || fail "the PR test workflows of the release PR's head could not be read, so no flow runs"
+            echo "ci-workflows=$ci_workflows" >> "$GITHUB_OUTPUT"
+          fi
           # A repo with its own candidate test, on a release PR's event or a `record` dispatch (never a review: it reads the run its page
           # names): the head's test (lib/candidate-test.js), read from its shipyard/candidate-test status, or that status below the
           # production-plan commits the test pushed above it. `none` starts a test in this run and no record; `running` runs neither,
@@ -367,6 +423,47 @@ jobs:
             fi
           fi
 
+      # Who places the release branch a cut or a re-ship makes (#929 decision 14). `app`, the area's release App from `main`, only
+      # where the `branch` job can run there: `main` holds this fixed file and `.github/shipyard.yml`, which that run's route job
+      # reads. Else `token`, the cut's own write with the job's token, as before, and a notice naming what `main` lacks. Read
+      # through GitHub, as the candidate test is: 200 is there, 404 is not, and any other answer fails the job, so no flow runs. A
+      # plugin's branch is placed by turbot/shipyard's hub step, which needs neither file: always `app`, and `plugin` tells the
+      # wait to start nothing. Only a run that cuts or re-ships reads anything.
+      - name: Decide who places the release branch
+        id: branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLOWS: ${{ steps.route.outputs.flows }}
+        run: |
+          fail() { echo "::error title=Release router::$1"; exit 2; }
+          if [[ "$FLOWS" != *'"cut"'* && "$FLOWS" != *'"reship"'* ]]; then exit 0; fi
+          kind=$(node shipyard/bin/shipyard kind --dir caller) || fail "could not read the repo's kind, so no flow runs: the line above says why"
+          if [[ "$kind" == plugin ]]; then
+            { echo 'branch-by=app'; echo 'plugin=true'; } >> "$GITHUB_OUTPUT"
+            echo "A plugin's release branch is placed by turbot/shipyard's hub-release workflow: the cut asks for it and waits."
+            exit 0
+          fi
+          missing=()
+          for file in .github/workflows/shipyard-release.yml .github/shipyard.yml; do
+            code=0
+            answer=$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=main" --silent 2>&1) || code=$?
+            if [[ "$code" == 0 ]]; then
+              continue
+            elif [[ "$answer" == *"HTTP 404"* ]]; then
+              missing+=("$file")
+            else
+              fail "could not read whether main holds $file, so no flow runs"
+            fi
+          done
+          if (( ${#missing[@]} == 0 )); then
+            echo 'branch-by=app' >> "$GITHUB_OUTPUT"
+            echo 'main holds .github/workflows/shipyard-release.yml and .github/shipyard.yml: the release App places the release branch from main.'
+          else
+            echo 'branch-by=token' >> "$GITHUB_OUTPUT"
+            echo "::notice title=Release router::main lacks ${missing[*]}, so the cut places its release branch with the job's own token, as before. Put it on main through a PR into main, the same as on the default branch, and the release App places the branch from main."
+          fi
+
   prep:
     name: prep
     needs: route
@@ -390,7 +487,7 @@ jobs:
       && needs.prep.result == 'success'
       && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     permissions:
-      contents: write       # push release/<version>
+      contents: write       # the release commits, and release/<version> itself under branch-by token
       pull-requests: read
       actions: read         # download the prep job's artifact
       id-token: write
@@ -402,9 +499,59 @@ jobs:
       # cut `patch` is false and `fixes` is empty, which cut.yml reads as no patch.
       patch: ${{ needs.route.outputs.patch == 'true' }}
       fixes: ${{ needs.route.outputs.fixes }}
-      # How the prep job was started (`args.trigger`), empty when the dispatch says none. A `daily` or `weekly` start whose every change
+      # How the prep job was started (`args.trigger`), empty when the dispatch says none. A scheduled start (`hourly`, `every-<N>h`, `daily` or `weekly`) whose every change
       # the prep groups Internal is carried, not cut (docs/how-we-release.md, "Nothing users see").
       trigger: ${{ needs.route.outputs.trigger }}
+      # Who writes release/<version>: the release App from `main` (`app`), or the job's own token (`token`), as the route job read.
+      branch-by: ${{ needs.route.outputs.branch-by }}
+
+  # A re-ship: the cut again of a version whose release PR merged and whose ship failed, on the default branch, from the commit and
+  # version `args` name, with the fixes it lists. It needs no prep file.
+  reship:
+    name: reship
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'reship')
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: write       # the release commits, and release/<version> itself under branch-by token
+      pull-requests: read
+      actions: read         # cut.yml's job asks for it (a prep job's artifact); a reship has none, and GitHub checks the grant
+      id-token: write
+    uses: ./.github/workflows/cut.yml
+    with:
+      commit: ${{ needs.route.outputs.commit }}
+      reship: ${{ needs.route.outputs.reship }}
+      fixes: ${{ needs.route.outputs.fixes }}
+      branch-by: ${{ needs.route.outputs.branch-by }}
+
+  # The release branch the cut or the re-ship asked for (#929): under `branch-by: app` it made the release commits with the job's
+  # own token and uploaded a request in place of the ref. This job runs release-branch.yml's `await` step in this run, on the
+  # default branch, as the cut is: it starts the `branch` action on `main` with this run's id, where the `branch` job places the
+  # ref with the release App's token, and waits until the ref is at the request's commit (a plugin's is placed by turbot/shipyard's
+  # hub step, and nothing is started). It holds no key and no environment, and is passed no secret. Every job that reads the new
+  # branch or its PR needs it and runs only when it succeeded or was skipped (no request: a cut by the job's token, a carried
+  # range, a refused cut). A wait that ends fails this job, and so the run, naming the run to read, as a cut that fails does; no
+  # job after it reads the branch, and a prepared-again PR keeps its page until the cut is run again.
+  branch-await:
+    name: branch-await
+    needs: [route, cut, reship]
+    if: >-
+      !cancelled()
+      && needs.route.result == 'success'
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && ((needs.cut.result == 'success' && needs.cut.outputs.branch-request == 'true')
+      || (needs.reship.result == 'success' && needs.reship.outputs.branch-request == 'true'))
+    permissions:
+      actions: write   # start the `branch` action on main, and read this run's `release-branch` artifact
+      contents: read   # the release branch's ref
+      id-token: write
+    uses: ./.github/workflows/release-branch.yml
+    with:
+      step: await
+      plugin: ${{ needs.route.outputs.plugin == 'true' }}
 
   # The repo's own candidate test (lib/candidate-test.js): `shipyard candidate-test --start` reads the head's test again and, only when
   # it has none, posts `shipyard/candidate-test` pending on the commit, starts the default branch's test-candidate.yml (never the
@@ -427,11 +574,13 @@ jobs:
   # inside the job, so the group is the repo's, as the cut's is.
   test-candidate:
     name: candidate-test
-    needs: [route, prep, cut]
+    needs: [route, prep, cut, branch-await]
+    # After the wait for the cut's branch, when the release App places it: the test reads the branch's head.
     if: >-
       !cancelled()
       && needs.route.result == 'success'
       && contains(fromJSON(needs.route.outputs.flows), 'test-candidate')
+      && (needs.branch-await.result == 'success' || needs.branch-await.result == 'skipped')
       && ((github.event_name == 'workflow_dispatch'
       && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       && needs.cut.result == 'success'
@@ -559,6 +708,7 @@ jobs:
   # The candidate's results, which the record reads from this run: a Go CLI's build and tests, or a Go library's tests and the
   # build of its main consumer. A review builds nothing: its record reads the run the page already names. Nor does a run that
   # starts the repo's own candidate test, or finds it still running: it runs no record, and the test's end starts the one that does.
+  # Nor does a `recheck`: its record reads the run the page names, as a review's does.
   candidate-go-cli:
     name: candidate
     needs: route
@@ -566,6 +716,7 @@ jobs:
       contains(fromJSON(needs.route.outputs.flows), 'record')
       && needs.route.outputs.candidate == 'go-cli'
       && (needs.route.outputs.test == '' || needs.route.outputs.test == 'done')
+      && github.event.inputs.action != 'recheck'
       && (github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request'
       && startsWith(github.event.pull_request.head.ref, 'release/')
@@ -591,6 +742,7 @@ jobs:
       contains(fromJSON(needs.route.outputs.flows), 'record')
       && needs.route.outputs.candidate == 'go-library'
       && (needs.route.outputs.test == '' || needs.route.outputs.test == 'done')
+      && github.event.inputs.action != 'recheck'
       && (github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request'
       && startsWith(github.event.pull_request.head.ref, 'release/')
@@ -613,6 +765,9 @@ jobs:
   # before a review: the check then sets `success` with `Waits for an approval (9)` (docs/release-check.md), and the record leaves that
   # check out until the release PR has an approval and counts it as still running after one (unless the check says it waits for one more approval, which the record names). A review builds no candidate; its check is started again and judges the approval. The check is a run
   # of its own, so a failing rule never fails this run, which the record names as its results.
+  # A `recheck` dispatch starts its check here too, as a run of its own on the PR's base (the route job read the PR and its base),
+  # and never runs the check job below: every dispatched check of a repo shares one concurrency group, so a newer check can cancel
+  # or replace this one, and the record must not hang on it. A dispatched check judges every open release PR, so the newest answers.
   check-start:
     name: release-check
     needs: route
@@ -620,7 +775,8 @@ jobs:
       !cancelled()
       && needs.route.result == 'success'
       && contains(fromJSON(needs.route.outputs.flows), 'check')
-      && (github.event_name == 'pull_request' || github.event_name == 'pull_request_review')
+      && (github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+      || github.event.inputs.action == 'recheck')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -633,8 +789,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.pull_request.base.ref }}
+          # A PR's event names both; a `recheck` dispatch's PR and base are the ones the route job read from GitHub.
+          PR: ${{ github.event.pull_request.number || needs.route.outputs.pr }}
+          BASE: ${{ github.event.pull_request.base.ref || needs.route.outputs.base }}
         run: |
           fail() { echo "::error title=Release router::$1"; exit 1; }
           [[ "$PR" =~ ^[1-9][0-9]*$ ]] || fail "the release PR's number is not a number, so no release check was started"
@@ -656,12 +813,14 @@ jobs:
   # from the job above or the one after a prepared-again cut, or from a person. It checks every open release PR. It enters the
   # `release` environment, so it carries the allow-list, and reads the approver team with a token it makes from the release App
   # key, for the org with organization Members: read alone, as a prerelease and a `/prepare-again` do. No org token is read.
+  # Not on a `recheck`: its check is a run of its own, started by check-start above.
   check:
     name: release-check
     needs: route
     if: >-
       contains(fromJSON(needs.route.outputs.flows), 'check')
       && github.event_name == 'workflow_dispatch'
+      && github.event.inputs.action != 'recheck'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
@@ -725,6 +884,10 @@ jobs:
     # started a test, or found one running, runs no record, for the test's end starts it. A kind with no candidate build reads the
     # test's run (`test-run`), judged as a review judges a run (record.yml `judge-run`); a done test that links no run has no
     # results, and the route job warns why.
+    # A `recheck` builds and tests nothing: the record (record.yml `recheck`) reads the release run the PR's page names, judged as a
+    # review judges it, waits up to 20 minutes for the answer of the check check-start started (`release-check-wait-minutes`), and
+    # settles the draft and starts the ask as a first record does. Its `if:` names no check job's result: a check run that a newer
+    # one in the repo's group cancelled or replaced, or one that failed or never started, never skips it.
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -734,6 +897,7 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository))
       && needs.route.outputs.candidate != ''
       && (github.event_name == 'pull_request_review'
+      || github.event.inputs.action == 'recheck'
       || ((needs.route.outputs.test == '' || needs.route.outputs.test == 'done')
       && (needs.candidate-go-cli.result == 'success'
       || needs.candidate-go-library.result == 'success'
@@ -750,12 +914,18 @@ jobs:
     with:
       pr: ${{ needs.route.outputs.pr }}
       # unused on a review: it reads the release run the record on the page names. A kind with no candidate build reads its own
-      # candidate test's run (the route job's `test-run`), judged as a review judges a run.
-      results-run: ${{ needs.route.outputs.candidate == 'test' && needs.route.outputs.test-run || github.run_id }}
-      judge-run: ${{ needs.route.outputs.candidate == 'test' && github.event_name != 'pull_request_review' }}
+      # candidate test's run (the route job's `test-run`), judged as a review judges a run. Empty on a `recheck`, which reads the
+      # run the page names, never this run's.
+      results-run: ${{ github.event.inputs.action != 'recheck' && (needs.route.outputs.candidate == 'test' && needs.route.outputs.test-run || github.run_id) || '' }}
+      judge-run: ${{ needs.route.outputs.candidate == 'test' && github.event_name != 'pull_request_review' && github.event.inputs.action != 'recheck' }}
       review: ${{ github.event_name == 'pull_request_review' }}
+      # A `recheck`: the head recorded from the release run the page names, the draft settled and the ask started, as a first record.
+      recheck: ${{ github.event.inputs.action == 'recheck' }}
       # When the release check was started on the base branch: the record waits for its answer. Empty on a `record` dispatch.
       check-since: ${{ needs.check-start.outputs.at }}
+      # A `recheck`'s check may queue behind a running check and a waiting one in the repo's group (five minutes each at most), so
+      # its record waits up to 20 minutes for the answer. Empty, every other record waits its five.
+      release-check-wait-minutes: ${{ github.event.inputs.action == 'recheck' && '20' || '' }}
       required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
@@ -772,7 +942,8 @@ jobs:
   # the record below waits for that run's answer. Skipped for a refused cut, which has no new head.
   check-prepared-again:
     name: release-check (prepared again)
-    needs: [route, prep, cut]
+    needs: [route, prep, cut, branch-await]
+    # After the wait for the PR's new head, when the release App moves its branch: the check reads that head.
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -780,6 +951,7 @@ jobs:
       && github.event_name == 'workflow_dispatch'
       && needs.cut.result == 'success'
       && needs.cut.outputs.prepared-again-pr != ''
+      && (needs.branch-await.result == 'success' || needs.branch-await.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -812,6 +984,87 @@ jobs:
           echo "Started the release check of #$PR on $BASE at $at: that run reads the approver team, and the record waits for it."
           echo "at=$at" >> "$GITHUB_OUTPUT"
 
+  # The PR test workflows the record of a prepared-again head runs (#993). The route job lists them for a record it can see the head of;
+  # this run's record is of a head the cut made, so they are read here, from that head, as the route job reads a PR's: the files the
+  # head holds, never the default branch's, which may have moved from `ci.yml` to `test-pr.yml` since the release branch was cut. Runs
+  # when the check above does, after the wait for the PR's new head.
+  ci-prepared-again:
+    name: pr-test-workflows (prepared again)
+    needs: [route, prep, cut, branch-await]
+    if: >-
+      !cancelled()
+      && needs.route.result == 'success'
+      && contains(fromJSON(needs.route.outputs.flows), 'cut')
+      && github.event_name == 'workflow_dispatch'
+      && needs.cut.result == 'success'
+      && needs.cut.outputs.prepared-again-pr != ''
+      && (needs.branch-await.result == 'success' || needs.branch-await.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read         # the head's workflow files, as data, and Shipyard's own code
+      pull-requests: read    # the release PR's head
+      id-token: write        # learn which commit of this workflow is running (job_workflow_sha)
+    outputs:
+      ci-workflows: ${{ steps.list.outputs.ci-workflows }}
+    steps:
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/router.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows router.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Release router::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      - name: List the PR test workflows of the PR's head
+        id: list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.cut.outputs.prepared-again-pr }}
+        run: |
+          fail() { echo "::error title=Release router::$1"; exit 1; }
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || fail "the release PR's number is not a number, so no PR test workflow was listed"
+          pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.head.sha, .head.ref, (.head.repo.full_name // "")] | @tsv') \
+            || fail "could not read #$PR, so no PR test workflow was listed"
+          IFS=$'\t' read -r head head_ref head_repo _ <<< "$pull"
+          if [[ "$head_repo" != "$GITHUB_REPOSITORY" || "$head_ref" != release/* ]]; then
+            fail "#$PR is not a release PR of this repo (its head is not a release/ branch of $GITHUB_REPOSITORY), so no PR test workflow was listed"
+          fi
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || fail "the head of #$PR is not a commit, so no PR test workflow was listed"
+          ci_workflows=$(node shipyard/bin/shipyard ci-workflows --repo "$GITHUB_REPOSITORY" --ref "$head") \
+            || fail "could not read the PR test workflows of the head of #$PR: the line above says why"
+          [[ "$ci_workflows" =~ ^[A-Za-z0-9._,-]*$ ]] || fail "the PR test workflows of the head of #$PR could not be read"
+          echo "ci-workflows=$ci_workflows" >> "$GITHUB_OUTPUT"
+
   # A cut that prepared an open release PR again (`/prepare-again`) added one commit to its branch and wrote the artifact
   # `prepared-again`; nothing else would put the new page on the PR, because the cut pushed with the job's own token and so started
   # no run on the new head. This job runs the record's prepared-again mode in the same run: it answers a refused cut on the PR,
@@ -822,16 +1075,20 @@ jobs:
   # runs after a cut that reports `prepared-again-pr` (an applied one, which succeeded) and after any cut that failed, and the
   # record reads the PR from the artifact. A cut that failed for another reason uploaded no artifact, and the record then does
   # nothing. A cut that succeeded with no output prepared nothing again, and this job is skipped.
+  # Under `branch-by: app` the new head is on the PR's branch only once the release App moved it: an applied cut is recorded only
+  # after the wait for it succeeded. A failed cut asked for nothing, so the wait is skipped and its refusal is answered as before.
   prepared-again:
     name: prepared-again
-    needs: [route, prep, cut, check-prepared-again]
+    needs: [route, prep, cut, branch-await, check-prepared-again, ci-prepared-again]
     if: >-
       !cancelled()
       && needs.route.result == 'success'
       && contains(fromJSON(needs.route.outputs.flows), 'cut')
       && github.event_name == 'workflow_dispatch'
       && (needs.cut.result == 'failure'
-      || (needs.cut.result == 'success' && needs.cut.outputs.prepared-again-pr != ''))
+      || (needs.cut.result == 'success' && needs.cut.outputs.prepared-again-pr != ''
+      && (needs.branch-await.result == 'success' || needs.branch-await.result == 'skipped')
+      && needs.ci-prepared-again.result == 'success'))
     permissions:
       contents: write        # the record job's own grant (it marks the release PR ready, or a draft); nothing is committed
       pull-requests: write   # the new body, and the reply on the request
@@ -846,20 +1103,23 @@ jobs:
       prepared-again: true
       # When the release check of the new head was started on the base branch: the record waits for its answer.
       check-since: ${{ needs.check-prepared-again.outputs.at }}
-      required-check-workflows: ${{ needs.route.outputs.ci-workflows }}
+      # The PR's new head's own (ci-prepared-again), not the ref's. Empty for a refused cut, which runs no check.
+      required-check-workflows: ${{ needs.ci-prepared-again.outputs.ci-workflows }}
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
       ask-workflow: shipyard-release.yml
       gate-workflow: ${{ needs.route.outputs.gate-workflow }}
       ignore-checks: record / record
 
-  # Enters the `slack` environment, which allows the default branch only.
+  # Enters the `slack` environment, which allows the default branch only. Not on a `recheck`: its ask is the record's own step, once
+  # per head, after a SHIP.
   ask:
     name: ask
     needs: route
     if: >-
       contains(fromJSON(needs.route.outputs.flows), 'ask')
       && github.event_name == 'workflow_dispatch'
+      && github.event.inputs.action != 'recheck'
       && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
@@ -1217,25 +1477,36 @@ jobs:
   # ---------------------------------------------------------------------------
   # The dispatch actions of the other half of the table.
 
-  # A re-ship: the cut again of a version whose release PR merged and whose ship failed, on the default branch, from the commit and
-  # version `args` name, with the fixes it lists. It needs no prep file.
-  reship:
-    name: reship
+  # The re-ship (cut.yml with `reship`) is after the cut, above: the branch-await job that follows both needs it.
+
+  # A cut run's request for its release branch (#929): the asking run's `shipyard release-branch --await` dispatches the action
+  # `branch` on `main` with its own run's id (`args.run`, which the route job checks is a positive whole number alone). The place
+  # step of release-branch.yml reads and checks the run, its request and the ref with the job's own token, then places the ref with
+  # a token made from the area's release App key for this repo alone, with `contents: write` alone. It enters the `release`
+  # environment, so it carries the allow-list. A plugin never reaches it (`KEYED`, lib/route.js): turbot/shipyard's hub places its branch.
+  branch:
+    name: branch
     needs: route
     if: >-
-      contains(fromJSON(needs.route.outputs.flows), 'reship')
+      contains(fromJSON(needs.route.outputs.flows), 'branch')
       && github.event_name == 'workflow_dispatch'
-      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+    # What release-branch.yml's jobs ask for, for GitHub checks every job of a called workflow before the run starts: its await job
+    # asks for actions: write. The place job, the one that runs here, asks for actions: read and gets no more.
     permissions:
-      contents: write       # push release/<version>
-      pull-requests: read
-      actions: read         # cut.yml's job asks for it (a prep job's artifact); a reship has none, and GitHub checks the grant
+      contents: read   # the ref and the request's commits, read with the job's own token
+      actions: write   # the place job: the asking run and its `release-branch` artifact (read); the await job's grant (write)
       id-token: write
-    uses: ./.github/workflows/cut.yml
+    uses: ./.github/workflows/release-branch.yml
     with:
-      commit: ${{ needs.route.outputs.commit }}
-      reship: ${{ needs.route.outputs.reship }}
-      fixes: ${{ needs.route.outputs.fixes }}
+      step: place
+      # The asking run, from the route job's decision, which checked it is a run id and the only key of args.
+      run: ${{ needs.route.outputs.branch-run }}
+    secrets:
+      # For the one write of the ref; its value is the release environment's.
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   # A prerelease, started on `main` or `main-<x.y>` (the release environment allows nothing else) by a person in the area's
   # approver team, which the command checks with a token each job makes from the release App key. Both calls enter the `release` environment

@@ -50,7 +50,7 @@ on:
         required: false
         default: ''
       armed-label:
-        description: The label whose author counts as having driven a change. The same as the record workflow's. Left empty, it is the fleet's ready label under either name.
+        description: The label whose author counts as having driven a change. The same as the record workflow's. Left empty, it is the fleet's ready label.
         type: string
         required: false
         default: ''

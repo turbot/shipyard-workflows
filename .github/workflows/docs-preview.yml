@@ -13,12 +13,15 @@
 #                  `<site name> preview`, waits for the site's build of that push, and sets the deployment
 #                  to success with the preview's address, so the PR shows "deployed to <site name> preview"
 #                  with a "View deployment" button. A PR from a fork is skipped: its pushes start no build.
-#   workflow_dispatch  on a branch other than main, both jobs run, for the run's own branch and commit. The
-#                  cut makes `release/<version>` and opens its PR with the job's own token, and what that
-#                  token does starts no workflow, so the candidate gets no push or pull_request run. The
-#                  docs repo's `release-pr.yml` is started on that branch (open-release-pr does it), calls this
-#                  workflow, and so the candidate gets a preview and its PR the deployment. A dispatch needs
-#                  write access, as a push to a branch does. A dispatch on main starts nothing.
+#   workflow_dispatch  on a branch other than main, both jobs run, for the run's own branch and commit. A
+#                  `release/<version>` branch the cut made with the job's own token starts no workflow, for
+#                  what that token does starts none, so the candidate gets no push or pull_request run. One
+#                  the area's release App placed (the cut's `branch-by: app`, #929) is an ordinary push and
+#                  starts the push run once more. Either way the docs repo's `release-pr.yml` is started on
+#                  that branch (open-release-pr does it) and calls this workflow, so the candidate gets a
+#                  preview and its PR the deployment; after the App's push the same branch is built twice,
+#                  which changes nothing. A dispatch needs write access, as a push to a branch does. A
+#                  dispatch on main starts nothing.
 #
 # It writes no comment and edits no PR body (its token holds neither issues nor pull-requests),
 # so a public docs repo never holds the PR for a bot's text. The App's private key is a secret

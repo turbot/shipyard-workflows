@@ -205,6 +205,10 @@
       ],
       "secrets": [],
       "jobs": {
+        "branch": {
+          "contents": "read",
+          "id-token": "write"
+        },
         "find": {
           "actions": "write",
           "contents": "read",
@@ -357,6 +361,24 @@
         }
       }
     },
+    "release-branch.yml": {
+      "inputs": [
+        "step"
+      ],
+      "secrets": [],
+      "jobs": {
+        "await": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        },
+        "place": {
+          "actions": "read",
+          "contents": "read",
+          "id-token": "write"
+        }
+      }
+    },
     "release-check.yml": {
       "inputs": [],
       "secrets": [],
@@ -447,6 +469,16 @@
           "issues": "read",
           "pull-requests": "write"
         },
+        "branch": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        },
+        "branch-await": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        },
         "candidate-go-cli": {
           "contents": "read",
           "id-token": "write"
@@ -468,6 +500,11 @@
         },
         "check-start": {
           "actions": "write"
+        },
+        "ci-prepared-again": {
+          "contents": "read",
+          "id-token": "write",
+          "pull-requests": "read"
         },
         "cut": {
           "actions": "read",

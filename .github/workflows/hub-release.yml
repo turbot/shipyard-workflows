@@ -1,6 +1,7 @@
-# The hub's central steps (docs/release-hub.md): the release gate and the tag of a Pipelings Hub plugin, run from turbot/shipyard
-# as the hub's release App. A hub plugin (a repo whose `.github/shipyard.yml` says `kind: plugin`) holds no key and no `release`
-# environment, so its `shipyard/release` check, its tag, its GitHub Release, its Shipped comment and its merge-back are made here.
+# The hub's central steps (docs/release-hub.md): the release gate, the tag and the release branch of a Pipelings Hub plugin, run
+# from turbot/shipyard as the hub's release App. A hub plugin (a repo whose `.github/shipyard.yml` says `kind: plugin`) holds no key
+# and no `release` environment, so its `shipyard/release` check, its tag, its GitHub Release, its Shipped comment, its merge-back
+# and its `release/<version>` branch are made here.
 #
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in
 # turbot/shipyard-workflows, and the one caller, turbot/shipyard's own `hub-release.yml`, calls that copy at `v0`, the tag
@@ -8,9 +9,10 @@
 # never a branch's, a PR's or a plugin's.
 #
 #   find   the caller's schedule (every 15 minutes, on its default branch), in its `start` environment, as the Start App: runs
-#          `shipyard hub-due` for the area and starts the caller on `main` once for each due step (`repo`, `pr`, `step`), with
-#          the job's own token, which may start a workflow by dispatch. It holds no hub key: the schedule runs on the default
-#          branch, which the `hub-release` environment does not admit.
+#          `shipyard hub-due` for the area and starts the caller on `main` once for each due step (`repo`, `pr`, `step`; a
+#          branch step has no `pr`), with the job's own token, which may start a workflow by dispatch. It runs only when `step`
+#          is empty, so a step's dispatch never runs the poll. It holds no hub key: the schedule runs on the default branch,
+#          which the `hub-release` environment does not admit.
 #   gate   that dispatch with `step: gate`, on `main`, in the caller's `hub-release` environment: the release gate of
 #          release-gate.yml for the one plugin repo. It reads with a read-only hub App token made for that repo alone, checks the
 #          candidate out as data and never runs it, and posts `shipyard/release` with a second token, `checks: write` alone,
@@ -19,14 +21,23 @@
 #          tag at its merge commit, the GitHub Release, the Shipped comment and the merge-back by auto-merge). It checks out no
 #          file of the plugin repo. Its write token (`contents: write`, `pull-requests: write`) is made last, for that repo
 #          alone, and reaches only the step that writes.
+#   branch that dispatch with `step: branch` and a repo and no PR, on `main`, in `hub-release` (#929): places the plugin's
+#          `release/<version>` that its cut asked for and waits on (release-branch.yml's `await` job, with `plugin: true`). It
+#          checks out no file of the plugin repo. With the hub App's read token (`contents: read`, `actions: read`, for that repo
+#          alone) `shipyard release-branch --check --repo` finds the waiting run itself, checks the run, its request artifact and
+#          the ref from GitHub (lib/release-branch.js) and writes nothing. Only when a run waits and its write is due is the write
+#          token (`contents: write` alone, for that repo) made, last; it reaches only the step that runs `--place`, which checks
+#          everything again and writes the one ref.
 #
-# Why the key is safe in the two key jobs: the `hub-release` environment, which holds RELEASE_APP_CLIENT_ID and
+# Why the key is safe in the three key jobs: the `hub-release` environment, which holds RELEASE_APP_CLIENT_ID and
 # RELEASE_APP_PRIVATE_KEY, admits `main` alone, and each job checks it is on `main` and checks `repo`, `pr` and `step` before
 # any token is made. Shipyard runs from the published copy at this workflow's own commit (the OIDC `job_workflow_sha`), never a
 # plugin's code. Each token is the hub App's for the one repo named (`<name>` in the caller's org), with only the permissions
 # the App's manifest grants, and the commands refuse a repo whose `release_area` is not `pipelings-hub` or whose config on its
-# `main` is not `kind: plugin`. The dispatch carries a repo name, a PR number and a step: the version, the commit and the
-# verdict are read from GitHub, and nothing else a dispatch says is trusted.
+# `main` is not `kind: plugin` (the branch job checks both, then the waiting run, its request and the ref, before its write token
+# is made). The dispatch carries a repo name,
+# a PR number (none for a branch) and a step: the version, the commit, the run and the verdict are read from GitHub, and
+# nothing else a dispatch says is trusted.
 #
 # The gate counts the record's verdict the way the plugin's own record does, so the count settings are fixed here, never from
 # an input, each equal to what the plugin's router record passes (workflows/router.yml, the record job's `with:`; the
@@ -39,17 +50,17 @@ on:
   workflow_call:
     inputs:
       repo:
-        description: The plugin repo of a gate or a tag, as <name> in the caller's org. Empty on a find run.
+        description: The plugin repo of a gate, a tag or a branch, as <name> in the caller's org. Empty on a find run.
         type: string
         required: false
         default: ''
       pr:
-        description: The release PR's number, of a gate or a tag. Empty on a find run.
+        description: The release PR's number, of a gate or a tag. Empty on a find run and a branch.
         type: string
         required: false
         default: ''
       step:
-        description: gate or tag. Empty on a find run.
+        description: gate, tag or branch. Empty on a find run.
         type: string
         required: false
         default: ''
@@ -62,7 +73,7 @@ on:
         description: The Start App's key, passed by name as the secret of the same name. Its value comes from the caller's start environment, and only the find job's token step reads it.
         required: false
       RELEASE_APP_PRIVATE_KEY:
-        description: The hub release App's key, passed by name as the secret of the same name. Its value comes from the caller's hub-release environment, which only main can use, and only the gate and tag jobs' token steps read it.
+        description: The hub release App's key, passed by name as the secret of the same name. Its value comes from the caller's hub-release environment, which only main can use, and only the gate, tag and branch jobs' token steps read it.
         required: false
 
 permissions: {}
@@ -70,8 +81,8 @@ permissions: {}
 jobs:
   find:
     name: find
-    # The schedule, or a run by hand with no step: every other run is a gate's or a tag's.
-    if: inputs.step != 'gate' && inputs.step != 'tag'
+    # The schedule, or a run by hand with no step: every other run is a gate's, a tag's or a branch's.
+    if: inputs.step == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # One poll at a time, so two cannot start the same step twice. GitHub keeps one waiting run; a newer one replaces it.
@@ -104,7 +115,7 @@ jobs:
             schedule|workflow_dispatch) ;;
             *) echo "::error title=Hub release::the hub's poll runs from its caller's schedule or by hand, and this run is a ${GITHUB_EVENT_NAME//[^a-z_]/?} event. Nothing was started"; exit 1 ;;
           esac
-          [[ -z "$REPO" && -z "$PR" && -z "$STEP" ]] || fail 'repo, pr and step go together, with step gate or tag; leave all three empty to find what is due'
+          [[ -z "$REPO" && -z "$PR" && -z "$STEP" ]] || fail 'repo, pr and step go together: step gate or tag with a repo and a PR, or step branch with a repo and no PR; leave all three empty to find what is due'
           [[ "$HUB_APP_ID" =~ ^[1-9][0-9]{0,15}$ ]] || fail 'hub-app-id must be the hub release App'"'"'s id (digits)'
           default=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
           if [[ "$GITHUB_REF" != "refs/heads/$default" ]]; then
@@ -179,7 +190,8 @@ jobs:
             --out "$RUNNER_TEMP/due.json"
 
       # One dispatch of the caller on main for each due step, with the job's own token (the one token that may start a
-      # workflow that way). The repo goes as its name alone, and only a repo of this org is started.
+      # workflow that way). The repo goes as its name alone, and only a repo of this org is started. A gate or a tag carries
+      # its PR; a branch carries none (`-` in the list), and its job finds the waiting run itself.
       - name: Start each due step on main
         shell: bash
         env:
@@ -197,17 +209,21 @@ jobs:
               const [owner, name, extra] = String(d.repo).split("/");
               const ok = owner && owner.toLowerCase() === org.toLowerCase() && extra === undefined
                 && /^[A-Za-z0-9_.-]{1,100}$/.test(name || "") && !name.includes("..") && name !== "."
-                && Number.isInteger(d.pr) && d.pr > 0 && (d.step === "gate" || d.step === "tag");
-              if (!ok) { console.error(`::error title=Hub release::hub-due listed a step that is not a gate or tag of a repo of ${org}`); process.exit(2); }
-              console.log(`${name}\t${d.pr}\t${d.step}`);
+                && (((d.step === "gate" || d.step === "tag") && Number.isInteger(d.pr) && d.pr > 0)
+                  || (d.step === "branch" && d.pr === undefined));
+              if (!ok) { console.error(`::error title=Hub release::hub-due listed a step that is not a gate or tag of a PR, or a branch, of a repo of ${org}`); process.exit(2); }
+              console.log(`${name}\t${d.step === "branch" ? "-" : d.pr}\t${d.step}`);
             }
           ' "$RUNNER_TEMP/due.json" "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/due.tsv"
           failed=0
           while IFS=$'\t' read -r name pr step; do
-            if gh workflow run "$caller" --repo "$GITHUB_REPOSITORY" --ref main -f repo="$name" -f pr="$pr" -f step="$step"; then
-              echo "Started the $step of $GITHUB_REPOSITORY_OWNER/$name#$pr on main."
+            args=(-f repo="$name" -f step="$step")
+            what="$GITHUB_REPOSITORY_OWNER/$name"
+            if [[ "$pr" != - ]]; then args+=(-f pr="$pr"); what="$what#$pr"; fi
+            if gh workflow run "$caller" --repo "$GITHUB_REPOSITORY" --ref main "${args[@]}"; then
+              echo "Started the $step of $what on main."
             else
-              echo "::error title=Hub release::the $step of $GITHUB_REPOSITORY_OWNER/$name#$pr could not be started: the next poll tries again"
+              echo "::error title=Hub release::the $step of $what could not be started: the next poll tries again"
               failed=1
             fi
           done < "$RUNNER_TEMP/due.tsv"
@@ -519,3 +535,152 @@ jobs:
           RELEASE_TOKEN: ${{ steps.write.outputs.token }}
         run: |
           node shipyard/bin/shipyard tag --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" --area pipelings-hub --kind plugin --merge-back auto
+
+  branch:
+    name: branch
+    if: github.event_name == 'workflow_dispatch' && inputs.step == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One branch step per plugin repo at a time: a second run waits, then finds the ref placed and writes nothing.
+    concurrency:
+      group: shipyard-hub-branch-${{ github.repository }}-${{ inputs.repo }}
+      cancel-in-progress: false
+    environment: hub-release    # the caller's: RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY, on main only
+    permissions:
+      contents: read   # check out shipyard's published code at this workflow's commit
+      id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
+    env:
+      REPO: ${{ inputs.repo }}
+      PR: ${{ inputs.pr }}
+      STEP: ${{ inputs.step }}
+    steps:
+      # Before anything is read or any token made, as in the gate job. A branch step names a repo and no PR: the run that asks is
+      # found from GitHub, never taken from the dispatch.
+      - name: Check the run and its inputs
+        shell: bash
+        env:
+          CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          fail() { echo "::error title=Hub release::$1. Nothing was placed"; exit 2; }
+          missing=()
+          [ -n "$CLIENT_ID" ] || missing+=("the variable RELEASE_APP_CLIENT_ID is not set in the hub-release environment")
+          [ "$HAS_KEY" = "true" ] || missing+=("the secret RELEASE_APP_PRIVATE_KEY is not set in the hub-release environment, or the caller does not pass it by name")
+          for m in "${missing[@]}"; do echo "::error title=Hub release::${m}: set it up as docs/release-hub.md in turbot/shipyard says. Nothing was placed"; done
+          [ "${#missing[@]}" -eq 0 ] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error title=Hub release::the hub key is read only by a dispatch on main, and this run is not one. Nothing was placed"
+            exit 1
+          fi
+          [[ "$STEP" == branch ]] || fail 'step must be branch'
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]{1,100}$ && "$REPO" != *..* && "$REPO" != . ]] || fail 'repo must be a repo'"'"'s name in this org, with no owner'
+          [[ -z "$PR" ]] || fail 'pr must be empty for a branch: the step finds the run that waits for its release branch itself'
+
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+      # workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/hub-release.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows hub-release.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Hub release::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      # Shipyard's published code alone: nothing of the plugin repo is checked out. The placer reads the plugin through the API.
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # Read-only, for the one plugin repo: its area and its config on main, its runs of shipyard-release.yml, the request
+      # artifact of the one that waits (actions), and the release branch's ref.
+      - name: Make the hub App's read token
+        id: read
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repo }}
+          permission-contents: read
+          permission-actions: read
+
+      # Before the write token is made: the repo's release_area is pipelings-hub and the config on its main says kind: plugin
+      # (lib/hub-due.js `checkHubRepo`, the check the gate and the tag make).
+      - name: Check the repo is a hub plugin
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ steps.read.outputs.token }}
+        run: |
+          node - "$GITHUB_REPOSITORY_OWNER/$REPO" <<'JS'
+          const { createClient, GitHubError } = require('./shipyard/lib/github');
+          const { Refusal } = require('./shipyard/lib/release-git');
+          const { checkHubRepo } = require('./shipyard/lib/hub-due');
+          const repo = process.argv[2];
+          const github = createClient({ token: process.env.GITHUB_TOKEN, apiUrl: process.env.GITHUB_API_URL, graphqlUrl: process.env.GITHUB_GRAPHQL_URL });
+          const say = (s) => String(s).replace(/[\r\n%]+/g, ' ').slice(0, 600);
+          checkHubRepo({
+            github, repo, area: 'pipelings-hub', kind: 'plugin', warn: (w) => console.log(`::warning title=Hub release::${say(w)}`),
+          }).then(() => console.log(`${repo} is a pipelings-hub plugin.`), (e) => {
+            if (e instanceof Refusal) { console.log(`::error title=Hub release::${say(e.message)}. Nothing was placed`); process.exit(1); }
+            console.log(`::error title=Hub release::${say(e instanceof GitHubError ? e.message : `the repo could not be checked: ${e && e.message}`)}. Nothing was placed`);
+            process.exit(2);
+          });
+          JS
+
+      # Before the write token is made: the waiting run, its request and the ref, read and checked with the read token alone
+      # (`--check` writes nothing). A refusal ends the job here; no waiting run, or a ref already where the request asks, makes no
+      # write token either.
+      - name: Check the waiting run, its request and the ref
+        id: check
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ steps.read.outputs.token }}
+        run: |
+          node shipyard/bin/shipyard release-branch --check --repo "$GITHUB_REPOSITORY_OWNER/$REPO"
+
+      # Made last, for the one plugin repo, with the one permission the ref needs. The action revokes it when the job ends.
+      - name: Make the hub App's write token
+        id: write
+        if: steps.check.outputs.place == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repo }}
+          permission-contents: write
+
+      # GITHUB_TOKEN reads; RELEASE_TOKEN writes the one ref. With no --run the placer finds the run that waits (a dispatch of the
+      # fixed caller on the default branch, still going) and makes every check of the step above again before it writes: nothing
+      # that step found is trusted.
+      - name: Place the release branch
+        if: steps.check.outputs.place == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ steps.read.outputs.token }}
+          RELEASE_TOKEN: ${{ steps.write.outputs.token }}
+        run: |
+          node shipyard/bin/shipyard release-branch --place --repo "$GITHUB_REPOSITORY_OWNER/$REPO"

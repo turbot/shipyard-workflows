@@ -2,11 +2,11 @@
 #
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to
 # .github/workflows/ in turbot/shipyard-workflows. The control repo calls that copy at
-# `v<major>` (`v0`), the tag each release moves to its own commit, from a schedule (daily, weekly), from a `release:now` PR event and by hand. The
+# `v<major>` (`v0`), the tag each release moves to its own commit, from a schedule (hourly, every few hours, daily, weekly), from a `release:now` PR event and by hand. The
 # caller is the repo the prep jobs are filed in; it holds the family files and the tokens.
 #
 #   inputs.repo     the product repo, `<owner>/<name>`
-#   one of          `cadence` (daily or weekly), `branch` (by hand) or `pr` (a release:now PR)
+#   one of          `cadence` (a scheduled one: hourly, every-<N>h, daily or weekly), `branch` (by hand) or `pr` (a release:now PR)
 #   inputs.wait     with `pr`, minutes to wait for the full check on its merge commit (at most 180)
 #
 # Nothing a caller passes is put into a shell line: every input goes through an environment
@@ -22,7 +22,7 @@ on:
         type: string
         default: ''
       cadence:
-        description: daily or weekly
+        description: A scheduled cadence (hourly, every-<N>h, daily or weekly)
         type: string
         default: ''
       branch:

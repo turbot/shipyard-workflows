@@ -36,6 +36,10 @@
 # is that test's run, which the router started on the default branch: the first job judges it as a review judges the run its page
 # names, bound to the head by its `shipyard/candidate-test` status, so a test that failed, has not finished, or is not of this head
 # (its artifact missing or expired) is a HOLD with the reason, and no ask follows.
+# With `recheck: true` (the router's `recheck` action, #957: a release check that failed on an older Shipyard, started again), the
+# first job records the head from the results of the release run the record on the page names, judged as a review judges it
+# (nothing is built, committed or pushed), with every step of a first record: draft until SHIP, the required checks, the wait for
+# the release check's answer (up to `release-check-wait-minutes`), the body and the ask. A page that names no run stops it.
 # The release PR is a draft until the record has written a SHIP at its head, so an approval is not
 # asked for before the checks have run. The first pass makes the PR a draft (`--draft-until-ship`),
 # so a push to the candidate makes it one again; the pass that writes the body marks it ready on
@@ -106,7 +110,7 @@ on:
         required: false
         default: ''
       armed-label:
-        description: The label whose author counts as having driven a change. Left empty, it is the fleet's ready label under either name.
+        description: The label whose author counts as having driven a change. Left empty, it is the fleet's ready label.
         type: string
         required: false
         default: ''
@@ -141,10 +145,20 @@ on:
         required: false
         default: false
       check-since:
-        description: When the caller started the release check of this PR (an ISO time, `2026-12-03T08:00:00Z`), as the router does on the release PR's base branch, the one run that reads the approver team. The record then waits, bounded, for a `shipyard/release-check` status on the head from a run that started after it, before it counts that status. Empty, it waits for none, bar a review's wait for the check's answer to an approval.
+        description: When the caller started the release check of this PR (an ISO time, `2026-12-03T08:00:00Z`), as the router does on the release PR's base branch, the one run that reads the approver team. The record then waits, bounded (five minutes, or `release-check-wait-minutes`), for a `shipyard/release-check` status on the head from a run that started after it, before it counts that status. Empty, it waits for none, bar a review's wait for the check's answer to an approval.
         type: string
         required: false
         default: ''
+      release-check-wait-minutes:
+        description: How long the first job waits, at most, for the release check's answer after `check-since`, in whole minutes from 0 to 30. Empty is five minutes. The router's `recheck` sets 20, because its check can queue behind two others in the repo's group; nothing else sets it.
+        type: string
+        required: false
+        default: ''
+      recheck:
+        description: True for the router's `recheck` action, which started the release check again on the PR's base. The first job reads the release run the record on the page names and records the head from its results, judged as a review judges a run (`results-run` is not used), with the draft, the required checks, the body and the ask of a first record. Nothing is built, committed or pushed. A page that names no release run stops the job. Leave `review`, `prepared-again` and `judge-run` false with it. False by default.
+        type: boolean
+        required: false
+        default: false
       prepared-again:
         description: True in the same run as a `shipyard cut` that prepared a release PR again (`/prepare-again`), after that cut. The record reads the cut's artifact `prepared-again` of this run. A refused cut is answered on the PR with its reason, and nothing else is written. An applied one puts the cut's new body on the PR, records the new head from the results of the release run the old page named (nothing is built and staging does not run again), and replies that the new report is on the page and needs a fresh approval. `pr` may then be empty, and is read from the artifact; `results-run` is not used. Leave `review` false with it. False by default.
         type: boolean
@@ -161,7 +175,7 @@ jobs:
     needs: prepared-again
     if: ${{ !cancelled() && !inputs.review && (!inputs.prepared-again || (needs.prepared-again.result == 'success' && needs.prepared-again.outputs.run != '')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150   # the two longest waits (60 minutes each: the other checks, then the dispatched runs) and the rest of the job
+    timeout-minutes: 180   # the two longest waits (60 minutes each: the other checks, then the dispatched runs), the release check's answer (30 at most) and the rest
     # One record per PR at a time; a newer run waits for the one in flight.
     concurrency:
       group: shipyard-record-${{ github.repository }}-${{ needs.prepared-again.outputs.pr || inputs.pr }}
@@ -186,6 +200,8 @@ jobs:
       CHANGELOG: ${{ inputs.changelog }}
       WAIT_MINUTES: ${{ inputs.check-wait-minutes || '10' }}   # empty, as the router passes it for a repo that sets none, is the default
       CHECK_SINCE: ${{ inputs.check-since }}
+      RELEASE_CHECK_WAIT_MINUTES: ${{ inputs.release-check-wait-minutes }}
+      RECHECK: ${{ inputs.recheck }}
       REVIEW: ${{ inputs.review }}
       CHECK_WORKFLOWS: ${{ inputs.required-check-workflows }}
       ASK_WORKFLOW: ${{ inputs.ask-workflow }}
@@ -196,7 +212,13 @@ jobs:
         run: |
           fail() { echo "::error title=Record::$1"; exit 2; }
           [[ "$PR" =~ ^[1-9][0-9]*$ ]] || fail 'pr must be the release PR'"'"'s number'
-          [[ "$RESULTS_RUN" =~ ^[0-9]+$ ]] || fail 'results-run must be a run id (digits), unless review is true'
+          if [[ "$RECHECK" == true ]]; then
+            # The run is the one the page names, read in the next steps: results-run is not used.
+            [[ "$PREPARED_AGAIN" != true && "$JUDGE_RUN" != true ]] || fail 'recheck records from the release run the page names: leave prepared-again and judge-run false with it'
+          else
+            [[ "$RESULTS_RUN" =~ ^[0-9]+$ ]] || fail 'results-run must be a run id (digits), unless review is true'
+          fi
+          [[ -z "$RELEASE_CHECK_WAIT_MINUTES" || "$RELEASE_CHECK_WAIT_MINUTES" =~ ^([0-9]|[12][0-9]|30)$ ]] || fail 'release-check-wait-minutes must be a whole number from 0 to 30, or empty'
           [[ "$CHANGELOG" =~ ^[A-Za-z0-9._/-]+$ && "$CHANGELOG" != -* && "$CHANGELOG" != *..* && "$CHANGELOG" != /* ]] || fail 'changelog must be a path inside the repo'
           [[ "$WAIT_MINUTES" =~ ^[0-9]+$ ]] && (( WAIT_MINUTES <= 60 )) || fail 'check-wait-minutes must be a whole number from 0 to 60'
           [[ -z "$ASK_WORKFLOW" || "$ASK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'ask-workflow must be the file name of a workflow in .github/workflows (ask.yml)'
@@ -285,11 +307,26 @@ jobs:
       # artifact `prepared-again` of this run is read again here, for the record to check the head against and answer the request.
       # A run that was run again holds an artifact of the name for each attempt: `shipyard run-artifact` takes the one made last
       # (lib/run-artifact.js), by its id, and never an older attempt's.
+      # A recheck reads the release run the record on the page names (`<!-- shipyard:release-run <id> -->`), as a review does, into
+      # `release-run` for the record's two passes, and its results as a review reads them: the record judges the run, so a failed
+      # download is a warning. A page that names none has no results to record from.
       - name: Get the results
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$RECHECK" == true ]]; then
+            node shipyard/bin/shipyard record --find-release-run --pr "$PR" --out "$RUNNER_TEMP/release-run"
+            run=$(cat "$RUNNER_TEMP/release-run")
+            if [[ ! "$run" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error title=Record::the record on #$PR names no release run, so it cannot be recorded again from one: dispatch the action record for #$PR, which records it from a new build"
+              exit 1
+            fi
+            echo "The record on #$PR names release run $run: the head is recorded again from its results."
+            # Its results are read as a judged run's are, below.
+            RESULTS_RUN=$run
+            JUDGE_RUN=true
+          fi
           if [[ "$PREPARED_AGAIN" == true ]]; then
             node shipyard/bin/shipyard run-artifact --run "$GITHUB_RUN_ID" --name prepared-again --dir "$RUNNER_TEMP/prepared-again"
             if ! node shipyard/bin/shipyard run-artifact --run "$RESULTS_RUN" --name results --dir "$RUNNER_TEMP/results"; then
@@ -324,6 +361,11 @@ jobs:
           if [[ -n "$GATE_WORKFLOW" ]]; then args+=(--gate-workflow "$GATE_WORKFLOW"); fi
           if [[ "$PREPARED_AGAIN" == true ]]; then args+=(--prepared-again "$RUNNER_TEMP/prepared-again"); fi
           if [[ "$JUDGE_RUN" == true ]]; then args+=(--judge-run); fi
+          # A recheck's run is the one the page names (the step above read it), judged as a review judges it.
+          if [[ "$RECHECK" == true ]]; then
+            RESULTS_RUN=$(cat "$RUNNER_TEMP/release-run")
+            args+=(--judge-run)
+          fi
           node shipyard/bin/shipyard record --from-candidate --draft-until-ship --release-run "$RESULTS_RUN" --results "$RUNNER_TEMP/results/results.json" --pr "$PR" \
             --dir caller --out "$RUNNER_TEMP/record.md" --changelog "$CHANGELOG" --armed-label "$ARMED_LABEL" "${args[@]}"
 
@@ -407,9 +449,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           head=$(git -C caller rev-parse HEAD)
-          # A release prepared again whose old results could not be downloaded, or a candidate test that left none (it failed first,
-          # or is still running), has no build to wait on: the record says HOLD.
-          if [[ ( "$PREPARED_AGAIN" == true || "$JUDGE_RUN" == true ) && ! -f "$RUNNER_TEMP/results/results.json" ]]; then
+          # A release prepared again whose old results could not be downloaded, a candidate test that left none (it failed first,
+          # or is still running), or a recheck whose page's run has none, has no build to wait on: the record says HOLD.
+          if [[ ( "$PREPARED_AGAIN" == true || "$JUDGE_RUN" == true || "$RECHECK" == true ) && ! -f "$RUNNER_TEMP/results/results.json" ]]; then
             source=$head
           else
             source=$(jq -r .build.source "$RUNNER_TEMP/results/results.json")
@@ -693,6 +735,11 @@ jobs:
             same=1
           fi
           follows() { [[ "$1" > "$after" || ( -n "$same" && "$1" == "$after" ) ]]; }
+          # Five minutes, or `release-check-wait-minutes` (a recheck's record waits up to 20, for its check can queue behind a running
+          # check and a waiting one in the repo's group). CHECK_WAIT_SECONDS is the tests' own bound, which no caller sets.
+          [[ -z "$RELEASE_CHECK_WAIT_MINUTES" || "$RELEASE_CHECK_WAIT_MINUTES" =~ ^([0-9]|[12][0-9]|30)$ ]] \
+            || fail 'release-check-wait-minutes must be a whole number from 0 to 30, or empty'
+          wait_seconds=${CHECK_WAIT_SECONDS:-$(( ${RELEASE_CHECK_WAIT_MINUTES:-5} * 60 ))}
           if [[ -z "$after" ]]; then
             if [[ "$REVIEW" == true ]]; then
               echo "No approval of ${head:0:7}: the release check has nothing new to judge."
@@ -701,7 +748,8 @@ jobs:
             fi
             exit 0
           fi
-          deadline=$((SECONDS + ${CHECK_WAIT_SECONDS:-300}))
+          echo "Waits up to $wait_seconds seconds for a shipyard/release-check status that answers $what."
+          deadline=$((SECONDS + wait_seconds))
           while :; do
             # Each read on its own: a GitHub error stops the job, never "no status".
             statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \
@@ -761,6 +809,10 @@ jobs:
           if [[ -n "$GATE_WORKFLOW" ]]; then args+=(--gate-workflow "$GATE_WORKFLOW"); fi
           if [[ "$PREPARED_AGAIN" == true ]]; then args+=(--prepared-again "$RUNNER_TEMP/prepared-again"); fi
           if [[ "$JUDGE_RUN" == true ]]; then args+=(--judge-run); fi
+          if [[ "$RECHECK" == true ]]; then
+            RESULTS_RUN=$(cat "$RUNNER_TEMP/release-run")
+            args+=(--judge-run)
+          fi
           node shipyard/bin/shipyard record --from-candidate --draft-until-ship --release-run "$RESULTS_RUN" --update --results "$RUNNER_TEMP/results/results.json" --pr "$PR" \
             --dir caller --out "$RUNNER_TEMP/record.md" --changelog "$CHANGELOG" --armed-label "$ARMED_LABEL" "${args[@]}" \
             | tee "$RUNNER_TEMP/record.log"
@@ -980,6 +1032,11 @@ jobs:
             same=1
           fi
           follows() { [[ "$1" > "$after" || ( -n "$same" && "$1" == "$after" ) ]]; }
+          # Five minutes, or `release-check-wait-minutes` (a recheck's record waits up to 20, for its check can queue behind a running
+          # check and a waiting one in the repo's group). CHECK_WAIT_SECONDS is the tests' own bound, which no caller sets.
+          [[ -z "$RELEASE_CHECK_WAIT_MINUTES" || "$RELEASE_CHECK_WAIT_MINUTES" =~ ^([0-9]|[12][0-9]|30)$ ]] \
+            || fail 'release-check-wait-minutes must be a whole number from 0 to 30, or empty'
+          wait_seconds=${CHECK_WAIT_SECONDS:-$(( ${RELEASE_CHECK_WAIT_MINUTES:-5} * 60 ))}
           if [[ -z "$after" ]]; then
             if [[ "$REVIEW" == true ]]; then
               echo "No approval of ${head:0:7}: the release check has nothing new to judge."
@@ -988,7 +1045,8 @@ jobs:
             fi
             exit 0
           fi
-          deadline=$((SECONDS + ${CHECK_WAIT_SECONDS:-300}))
+          echo "Waits up to $wait_seconds seconds for a shipyard/release-check status that answers $what."
+          deadline=$((SECONDS + wait_seconds))
           while :; do
             # Each read on its own: a GitHub error stops the job, never "no status".
             statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$head/statuses?per_page=100" \

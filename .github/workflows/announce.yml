@@ -1,4 +1,5 @@
-# What follows a release tag: the #releases line for a product with no page, and a "Live in" comment on
+# What follows a release tag: the #releases line for every release with release notes (a product with a
+# changelog page too), and a "Live in" comment on
 # each issue the release closes, then closes the caller's open prep jobs the release shipped (a failure
 # there is a warning, never a failed run; no permission beyond the issues: write below). The changelog
 # page is not here: it is written by changelog-page.yml, a job in the merge's own run, which can use the
@@ -42,7 +43,7 @@ on:
         default: '#releases'
     secrets:
       slack-token:
-        description: The release bot's Slack token (chat:write). Only the post step sees it.
+        description: The release bot's Slack token (chat:write), for the #releases line of every release with release notes. Only the post step sees it.
         required: false
 
 permissions: {}

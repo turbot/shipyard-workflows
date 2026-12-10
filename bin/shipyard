@@ -37,11 +37,13 @@ const STEPS = {
   'cli-results': () => require('../lib/cli-results-command'),
   'config-check': () => require('../lib/config-command'),
   route: () => require('../lib/route-command'),
+  'ci-workflows': () => require('../lib/ci-workflows-command'),
   kind: () => require('../lib/kind-command'),
   schedule: () => require('../lib/schedule-command'),
   'prepare-again': () => require('../lib/prepare-again-command'),
   'run-artifact': () => require('../lib/run-artifact-command'),
   'candidate-test': () => require('../lib/candidate-test-command'),
+  'release-branch': () => require('../lib/release-branch-command'),
   'after-ship': () => require('../lib/after-ship-command'),
   'after-ship-report': () => require('../lib/after-ship-report-command'),
 };

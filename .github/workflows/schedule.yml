@@ -91,8 +91,9 @@ jobs:
           fi
           [[ "$MODE" == shadow || "$MODE" == live ]] || { echo "::error title=Release schedule::mode must be shadow or live"; exit 2; }
           # One or more <owner>/<name>, separated by commas, spaces or new lines. Only the characters of a name and its separators
-          # pass here; each name is checked by the command, which refuses a bad one by name and starts the others.
-          [[ -z "$REPO" || "$REPO" =~ ^[A-Za-z0-9._/,[:space:]-]{1,2000}$ ]] || { echo "::error title=Release schedule::repo must be <owner>/<name>, several separated by commas or spaces, or empty"; exit 2; }
+          # pass here; each name is checked by the command, which refuses a bad one by name and starts the others. The
+          # length is its own test: a bound over 255 in the pattern is an error to some bash builds (macOS's 3.2).
+          [[ -z "$REPO" || ( "${#REPO}" -le 2000 && "$REPO" =~ ^[A-Za-z0-9._/,[:space:]-]+$ ) ]] || { echo "::error title=Release schedule::repo must be <owner>/<name>, several separated by commas or spaces, or empty"; exit 2; }
           missing=()
           [ -n "$APP_ID" ] || missing+=("the variable START_APP_ID is not set in the start environment")
           [ "$HAS_KEY" = "true" ] || missing+=("the secret START_APP_PRIVATE_KEY is not set in the start environment, or the caller does not pass it by name")
@@ -138,9 +139,9 @@ jobs:
 
       # For every repo of the org the App is installed on, with only what the schedule uses: the org's
       # release_area property, each release repo's files, tags, checks and statuses, its prep jobs (issues
-      # write; also the weekly report issue in the caller's own repo) and the one comment on a release:now PR
-      # (pull requests write). GitHub takes the App's ID where the client ID goes. The action revokes the token
-      # when the job ends.
+      # write; also the weekly report issue in the caller's own repo), the one comment on a release:now PR and
+      # the `/recheck` comment on a release PR whose check failed on an older Shipyard (pull requests write).
+      # GitHub takes the App's ID where the client ID goes. The action revokes the token when the job ends.
       - name: Make the Start App's token
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -156,15 +157,18 @@ jobs:
           permission-pull-requests: write
 
       # One run. The App's token is in this step's environment and no other's. The areas file is read through
-      # the API from the caller's default branch (org/areas.yml), as data.
+      # the API from the caller's default branch (org/areas.yml), as data. This workflow's own commit is the live
+      # `v0`: a release PR whose check failed on another Shipyard is asked to check again (`--shipyard-sha`).
       - name: Run the schedule
         shell: bash
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
+          SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
         run: |
           args=("--$MODE")
           [ -z "$REPO" ] || args+=(--repo "$REPO")
+          [ -z "${SHIPYARD_SHA:-}" ] || args+=(--shipyard-sha "$SHIPYARD_SHA")
           status=0
           node shipyard/bin/shipyard schedule "${args[@]}" || status=$?
           # The weekly report: the hourly run (not a run by hand for one repo) asks whether this week's issue is

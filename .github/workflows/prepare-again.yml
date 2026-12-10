@@ -2,7 +2,7 @@
 # `shipyard comment` makes for a person with write access (pr.yml). It runs `shipyard prepare-again`, which reads the comment
 # and the PR again from GitHub, checks the request (the comment is the command, on this PR, by a person; the PR is an open release
 # PR of this repo; the author is an area approver, read with a token made from the release App; the release can be prepared again and no
-# other request is pending), files one prep job for the release in this repo, labelled with the repo's release label, and replies on the PR with
+# other request is pending), files one prep job for the release in this repo, labelled with the fleet's release label, and replies on the PR with
 # the request marker the cut and the record read. Every refusal replies on the PR with its reason and files nothing.
 #
 # A release cut by a Shipyard two or more minor versions back is not read by any step, so no new prep can be applied to it: the

@@ -1,0 +1,261 @@
+# The release branch a cut run asked for (#929): who writes `refs/heads/release/<version>` is the area's release App, never a job
+# on a working branch. A cut on the default branch makes the release commits with its own job token, writes no ref, and uploads a
+# request, the artifact `release-branch` (lib/release-branch.js). Two steps, one job each:
+#
+#   await   in the asking run, on the working branch: downloads this run's own `release-branch` artifact and runs
+#           `shipyard release-branch --await --request <file> --run <this run>`, which starts the router's `branch` action on `main`
+#           with this run's id and waits, up to 15 minutes, until the ref is at the request's commit. With `plugin: true` it starts
+#           nothing and waits up to 45 minutes: turbot/shipyard's hub-release workflow finds the run and places a plugin's branch.
+#   place   in the router's `branch` job, on `main` or `main-<x.y>`, from that dispatch: first runs `shipyard release-branch --check
+#           --run <run>`, which reads the run, its request and the ref from GitHub with the job's own token and checks them
+#           (`checkCutRun`, `checkPlace`) and writes nothing; only when they pass and the write is due does it make RELEASE_TOKEN, a
+#           token from the area's release App key, for this repo alone, with `contents: write` alone; then `shipyard release-branch
+#           --place --run <run>` makes every check again and the one write of the ref with that token.
+#
+# Who calls the await job. It asks for its own run (`github.run_id`, which in a called workflow is the caller's run) and reads the
+# request from that run, so it takes no run of another. Three callers, each granting the job these three permissions and passing
+# no secret:
+#
+#   the router (router.yml `branch-await`), after its cut or re-ship reports `branch-request`:
+#       branch-await:
+#         needs: [route, cut, reship]
+#         permissions: { actions: write, contents: read, id-token: write }
+#         uses: ./.github/workflows/release-branch.yml
+#         with: { step: await, plugin: <a plugin's route> }
+#   a repo's own caller of cut.yml that passes `branch-by: app`, after its cut job; every job of the caller that reads the branch
+#   (its `open` job, open-release-pr.yml) needs this one too, so it starts only once the branch is placed:
+#       await:
+#         needs: cut
+#         if: needs.cut.outputs.branch-request == 'true'
+#         permissions: { actions: write, contents: read, id-token: write }
+#         uses: turbot/shipyard-workflows/.github/workflows/release-branch.yml@v0
+#         with: { step: await }
+#       open:
+#         needs: [cut, await]
+#         uses: turbot/shipyard-workflows/.github/workflows/open-release-pr.yml@v0
+#   a repo's test-candidate.yml, after the job that made its production-plan commit and uploaded the request (mode `plan`):
+#       place-plan:
+#         needs: test
+#         if: needs.test.outputs.plan-commit == 'true'   # the test job's own output: it uploaded release-branch
+#         permissions: { actions: write, contents: read, id-token: write }
+#         uses: turbot/shipyard-workflows/.github/workflows/release-branch.yml@v0
+#         with: { step: await }
+#
+# Where the key is. Only the place job holds it: it runs in the caller's `release` environment, which admits `main` and `main-<x.y>`
+# alone, and re-checks in its shell that the run is a dispatch on one of them before anything is read. It checks out no file of the
+# calling repo and runs Shipyard at the commit this workflow itself was called at. The await job runs on a working branch, so it
+# declares no environment, reads no secret and makes no token: what it can do is start a dispatch with its own token, which the
+# place job checks from GitHub before it writes anything (decision 2 of #929: no key in a job on a working branch).
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in
+# turbot/shipyard-workflows: the router calls that copy from its own commit, and a repo's own file calls it at `v0`, the tag each
+# release moves. A caller of the place step grants what the await job asks for too (`actions: write`): GitHub checks every job of a
+# called workflow before the run starts, whichever runs.
+
+name: Release branch
+
+on:
+  workflow_call:
+    inputs:
+      step:
+        description: The step to run. `await` asks for this run's release branch and waits until it is placed; `place` places the release branch the run `run` asked for.
+        type: string
+        required: true
+      run:
+        description: With place, the id of the run that asked for its release branch, a positive whole number. The await step asks for its own run and takes none.
+        type: string
+        default: ''
+      plugin:
+        description: With await, true for a plugin (kind plugin), whose branch turbot/shipyard's hub-release workflow places on its own schedule; nothing is started, and the wait is 45 minutes.
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: The area's release App key, passed by name as the secret of the same name. Its value comes from the caller's release environment. The place job makes a token from it for the one write of the ref.
+        required: false
+
+permissions: {}
+
+jobs:
+  # The ask and the wait, in the asking run. It runs for any step but `place`, and its first step refuses all but `await`, so a step
+  # this file does not know fails here, in the job that holds nothing, and never passes by running no job.
+  await:
+    name: await
+    if: inputs.step != 'place'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55   # a plugin's wait of 45 minutes for the hub's step, which looks every 15, and the rest of the job
+    permissions:
+      actions: write   # start the router's `branch` action on main; read this run's `release-branch` artifact
+      contents: read   # read the release branch's ref
+      id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
+    steps:
+      - name: Check the step
+        shell: bash
+        env:
+          STEP: ${{ inputs.step }}
+          RUN: ${{ inputs.run }}
+        run: |
+          fail() { echo "::error title=Release branch::$1"; exit 2; }
+          [[ "$STEP" = await ]] || fail "step is await or place, not ${STEP:0:40}"
+          [[ -z "$RUN" ]] || fail 'the await step asks for its own run: leave out run'
+
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+      # workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/release-branch.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows release-branch.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Release branch::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # This run's own request, the artifact a job before this one uploaded: the run is still going, and its artifacts are read
+      # through the REST API as the cut reads its own run's `prep`.
+      - name: Get this run's request
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node shipyard/bin/shipyard run-artifact --run "$GITHUB_RUN_ID" --name release-branch --dir "$RUNNER_TEMP/release-branch"
+          [[ -f "$RUNNER_TEMP/release-branch/release-branch.json" ]] || { echo "::error title=Release branch::the artifact release-branch of this run holds no release-branch.json, so nothing was asked for"; exit 1; }
+
+      # Starts the router's `branch` action on main with this run's id (none for a plugin), then waits for the ref. A wait that ends
+      # fails the job, naming the run to read.
+      - name: Ask for the release branch and wait for it
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          plugin=()
+          if [[ "$PLUGIN" = true ]]; then plugin=(--plugin); fi
+          node shipyard/bin/shipyard release-branch --await --request "$RUNNER_TEMP/release-branch/release-branch.json" --run "$GITHUB_RUN_ID" "${plugin[@]}"
+
+  place:
+    name: place
+    if: inputs.step == 'place'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release    # the caller's: RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY, for the one write of the ref
+    # One placing at a time for each repo: a second waits, then finds the ref already where its request asks, or refuses.
+    concurrency:
+      group: shipyard-release-branch-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read   # the ref and the request's commits, read with the job's own token
+      actions: read    # the asking run and its `release-branch` artifact
+      id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
+    steps:
+      # Before anything is read: the release environment's names are there, and the run is a dispatch on main or main-<x.y>,
+      # the only branches the environment may let reach the key. Only whether the key is set reaches this step, never the key.
+      - name: Check the release environment
+        shell: bash
+        env:
+          CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          missing=()
+          [ -n "$CLIENT_ID" ] || missing+=("the variable RELEASE_APP_CLIENT_ID is not set in the release environment")
+          [ "$HAS_KEY" = "true" ] || missing+=("the secret RELEASE_APP_PRIVATE_KEY is not set in the release environment, or the caller does not pass it by name")
+          for m in "${missing[@]}"; do echo "::error title=Release branch::${m}: set it up as docs/release-apps.md in turbot/shipyard says. No branch was placed"; done
+          [ "${#missing[@]}" -eq 0 ] || exit 1
+          if [ "$EVENT" != workflow_dispatch ] || ! [[ "$GITHUB_REF" =~ ^refs/heads/main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            echo "::error title=Release branch::the release key is read only by a dispatch on main or main-<x.y>. No branch was placed"
+            exit 1
+          fi
+
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+      # workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/release-branch.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows release-branch.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Release branch::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # Before the key is used: the run, its request and the ref, read and checked with the job's own token alone (`--check` writes
+      # nothing). A refusal ends the job here, with no token made; a ref already where the request asks makes none either.
+      - name: Check the run, its request and the ref
+        id: check
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: node shipyard/bin/shipyard release-branch --check --run "$RUN"
+
+      # Made last, for this repo only, with `contents: write` alone: the one write of the ref. The action revokes it when the job ends.
+      - name: Make the release App's token
+        id: app
+        if: steps.check.outputs.place == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # The run's id reaches the command as environment, never as shell text; the command makes every check again before the write.
+      - name: Place the release branch
+        if: steps.check.outputs.place == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RUN: ${{ inputs.run }}
+        run: node shipyard/bin/shipyard release-branch --place --run "$RUN"

@@ -35,11 +35,24 @@
 # router's prepared-again job reads to put the new body on the PR. A new prep at another level is refused (`/level` changes it),
 # and the artifact and the outputs say so. Both outputs are empty for every other cut. No permission is added for it.
 #
-# A carried range (input `trigger` `daily` or `weekly`, the prep job's trigger): when the prep groups every PR `Internal` (nothing a user
+# A carried range (input `trigger` a scheduled cadence: `hourly`, `every-<N>h`, `daily` or `weekly`, the prep job's trigger): when the prep groups every PR `Internal` (nothing a user
 # sees, no sign of a security fix, no breaking sign), the cut makes no branch, no release PR and no number. It uploads the artifact `carried`
 # (`note.md`, the note the prep job closes with, naming the carried PRs, and `carried.json`) in place of `release-pr`, and sets the output
 # `carried` to `true`. The range stays: the next start's range begins at the same newest tag. A cut with no `trigger`, or any other trigger
 # (`by hand`, `release:now`, `re-ship`, `prepare again`), cuts as it always has; a re-ship, a light release and a patch are never carried.
+#
+# Who writes `release/<version>` (input `branch-by`, #929). `token`, the default, is the job's own token, as it always was: the cut
+# makes the commits and the ref itself, with the four permissions below and nothing more, so a repo's own caller is unchanged.
+# `app` writes no ref: the commits are made the same way, and the cut uploads the artifact `release-branch` (`release-branch.json`,
+# the request lib/release-branch.js reads) and sets the output `branch-request` to `true`. The area's release App then places the
+# ref from `main`; this job holds no key and starts nothing. The caller opts in with two edits to its own file: `branch-by: app`
+# on its job that calls this file, and a job after it, run when this one's output `branch-request` is `true`, that calls the
+# published `release-branch.yml` with the step `await`, granted `actions` write, `contents` read and `id-token` write and passed no
+# secret (the key stays on `main`); it asks for the branch and waits for it. The header of release-branch.yml shows that job. This
+# job keeps the four permissions below.
+#
+# The router passes `app` where `main` holds `shipyard-release.yml` and `.github/shipyard.yml` (the `branch` job runs there), and
+# runs that job itself (`branch-await`). Any other value of `branch-by` (empty is `token`) fails the job before anything is written.
 #
 # Nothing from the caller's inputs goes into a shell line: each reaches a step as an environment
 # variable and is checked there. The caller's code is never run with the token in its environment.
@@ -56,8 +69,11 @@ on:
         description: 'applied: the new prep is one commit on that PR''s branch, and the artifact holds its new body. refused: it was not applied, and the artifact says why. Empty for every other cut.'
         value: ${{ jobs.cut.outputs.prepared-again }}
       carried:
-        description: 'true: the range was carried, not cut (every change is Internal and the start was daily or weekly). No branch, release PR or number was made, and the artifact `carried` holds the note the prep job closes with. Empty for every other cut.'
+        description: 'true: the range was carried, not cut (every change is Internal and the start was a scheduled one). No branch, release PR or number was made, and the artifact `carried` holds the note the prep job closes with. Empty for every other cut.'
         value: ${{ jobs.cut.outputs.carried }}
+      branch-request:
+        description: 'true: with branch-by app, the cut made the release commits and uploaded the artifact `release-branch`, its request for the release App to place the branch; run release-branch.yml with step await after this job. Empty for a cut that placed its own branch (branch-by token), and for one that asked for none (carried, or refused).'
+        value: ${{ jobs.cut.outputs.branch-request }}
     inputs:
       commit:
         description: The full 40-character commit the prep job read. The facts end here; the release is cut from it, and it must be in the history of the commit this run started from (a re-ship's and a patch's is the tip of its base, see reship and patch).
@@ -104,15 +120,20 @@ on:
         required: false
         default: false
       fixes:
-        description: With reship or patch. The fix commits of the working branch (the merge commits of PRs already merged and reviewed there), full 40-character commit ids separated by spaces. The cut cherry-picks them, in the order given, onto release/<version> after the re-ship commit (for a patch, after the cut commit), so the release PR holds the fix with no PR into the release branch. A patch takes at least one. A commit that changes a file under .github/workflows/ (the job's own token cannot write one, so a person cherry-picks it onto the release branch after the cut), is not on the working branch, did not come from a merged PR, or does not apply stops the cut before anything is written to the remote.
+        description: With reship or patch. The fix commits of the working branch (the merge commits of PRs already merged and reviewed there), full 40-character commit ids separated by spaces. The cut cherry-picks them, in the order given, onto release/<version> after the re-ship commit (for a patch, after the cut commit), so the release PR holds the fix with no PR into the release branch. A patch takes at least one. A commit that changes a file under .github/workflows/ (the job's own token cannot write one, so after the cut a person cherry-picks it onto a branch from the release branch and offers it as a reviewed PR into release/<version>), is not on the working branch, did not come from a merged PR, or does not apply stops the cut before anything is written to the remote.
         type: string
         required: false
         default: ''
       trigger:
-        description: 'How the prep job was started: daily, weekly, by hand, release:now, re-ship or prepare again (the job''s "Started by"). A daily or weekly start whose prep groups every PR Internal is carried, not cut. Empty (a caller that does not say) cuts as it always has, so a person''s own start is never skipped.'
+        description: 'How the prep job was started: a scheduled cadence (hourly, every-<N>h, daily or weekly), by hand, release:now, re-ship or prepare again (the job''s "Started by"). A scheduled start whose prep groups every PR Internal is carried, not cut. Empty (a caller that does not say) cuts as it always has, so a person''s own start is never skipped.'
         type: string
         required: false
         default: ''
+      branch-by:
+        description: 'Who writes release/<version>. token (the default; empty is token too) - this job, with its own token, as always. app - the area''s release App, from main: the cut writes no ref, uploads the artifact `release-branch` and sets the output branch-request, and the caller runs release-branch.yml with step await after this job (see the header). main must hold .github/workflows/shipyard-release.yml and .github/shipyard.yml.'
+        type: string
+        required: false
+        default: token
 
 permissions: {}
 
@@ -134,6 +155,7 @@ jobs:
       prepared-again-pr: ${{ steps.again.outputs.pr }}
       prepared-again: ${{ steps.again.outputs.outcome }}
       carried: ${{ steps.carried.outputs.carried }}
+      branch-request: ${{ steps.request.outputs.requested }}
     env:
       COMMIT: ${{ inputs.commit }}
       PREP_RUN: ${{ inputs.prep-run }}
@@ -146,16 +168,18 @@ jobs:
       PATCH: ${{ inputs.patch }}
       FIXES: ${{ inputs.fixes }}
       TRIGGER: ${{ inputs.trigger }}
+      BRANCH_BY: ${{ inputs.branch-by }}
     steps:
       - name: Check the inputs
         shell: bash
         run: |
           fail() { echo "::error title=Cut::$1"; exit 2; }
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail 'commit must be a full 40-character commit id'
+          [[ -z "$BRANCH_BY" || "$BRANCH_BY" = token || "$BRANCH_BY" = app ]] || fail 'branch-by is token (this job writes the release branch; empty is token too) or app (the release App places it from main)'
           [[ -z "$PROFILE" || "$PROFILE" = light ]] || fail 'profile is light, or empty for the full release'
           if [[ -n "$PROFILE" && -n "$RESHIP" ]]; then fail 'a re-ship is of a version that merged: leave out profile'; fi
           [[ -z "$PATCH" || "$PATCH" = true || "$PATCH" = false ]] || fail 'patch is true or false'
-          [[ -z "$TRIGGER" || "$TRIGGER" =~ ^(daily|weekly|by\ hand|release:now|re-ship|prepare\ again)$ ]] || fail 'trigger is how the prep job started: daily, weekly, by hand, release:now, re-ship or prepare again'
+          [[ -z "$TRIGGER" || "$TRIGGER" =~ ^(hourly|every-(2|3|4|6|8|12)h|daily|weekly|by\ hand|release:now|re-ship|prepare\ again)$ ]] || fail 'trigger is how the prep job started: hourly, every-<N>h (N is 2, 3, 4, 6, 8 or 12), daily, weekly, by hand, release:now, re-ship or prepare again'
           if [[ "$PATCH" = true ]]; then
             [[ -z "$RESHIP" ]] || fail 'a patch ships new fixes as the next version, a re-ship finishes a version that merged: give one'
             [[ -z "$PROFILE" ]] || fail 'a light release has no patch: leave out profile'
@@ -314,6 +338,9 @@ jobs:
           # records it, and the merge-back after the tag reads it. A run on a tag records none.
           work=()
           if [ "$GITHUB_REF_TYPE" = "branch" ]; then work=(--work-branch "$GITHUB_REF_NAME"); fi
+          # Under `app` the cut writes no ref: it writes release-branch.json beside the other files, the request the App places from main.
+          by=()
+          if [[ "$BRANCH_BY" = app ]]; then by=(--branch-by app); fi
           if [[ -n "$RESHIP" ]]; then
             # A re-ship: the version that merged, cut again from the commit with the files it left
             # there, and the work branch its first cut recorded.
@@ -324,7 +351,7 @@ jobs:
             fixes=()
             if [[ -n "$FIXES" ]]; then fixes=(--fixes "$FIXES"); fi
             node shipyard/bin/shipyard cut --reship "$RESHIP" --tag-prefix "$TAG_PREFIX" --repo "$GITHUB_REPOSITORY" \
-              --dir caller --out "$RUNNER_TEMP/release/release-pr" --changelog "$CHANGELOG" "${work[@]}" "${fixes[@]}" "${shipyard[@]}"
+              --dir caller --out "$RUNNER_TEMP/release/release-pr" --changelog "$CHANGELOG" "${work[@]}" "${fixes[@]}" "${shipyard[@]}" "${by[@]}"
             exit 0
           fi
           if [[ -n "$PROFILE" ]]; then
@@ -335,7 +362,7 @@ jobs:
             if [ "$GITHUB_REF_TYPE" = "branch" ]; then within="origin/$GITHUB_REF_NAME"; fi
             node shipyard/bin/shipyard cut \
               --facts "$RUNNER_TEMP/release/facts.json" \
-              --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --within "$within" "${work[@]}" "${shipyard[@]}"
+              --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --within "$within" "${work[@]}" "${shipyard[@]}" "${by[@]}"
             exit 0
           fi
           if [[ "$PATCH" = true ]]; then
@@ -343,15 +370,15 @@ jobs:
             # that tip, in place of --within, and picks the fixes the facts name after the cut commit.
             node shipyard/bin/shipyard cut \
               --facts "$RUNNER_TEMP/release/facts.json" --prep "$RUNNER_TEMP/release/prep.json" \
-              --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" "${work[@]}" "${shipyard[@]}"
+              --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" "${work[@]}" "${shipyard[@]}" "${by[@]}"
             exit 0
           fi
-          # How the prep job started: a daily or weekly start whose every change is Internal is carried, not cut (lib/carry.js).
+          # How the prep job started: a scheduled start (hourly, every-<N>h, daily or weekly) whose every change is Internal is carried, not cut (lib/carry.js).
           trigger=()
           if [[ -n "$TRIGGER" ]]; then trigger=(--trigger "$TRIGGER"); fi
           node shipyard/bin/shipyard cut \
             --facts "$RUNNER_TEMP/release/facts.json" --prep "$RUNNER_TEMP/release/prep.json" \
-            --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" --within "$GITHUB_SHA" "${work[@]}" "${trigger[@]}" "${shipyard[@]}"
+            --dir caller --out "$RUNNER_TEMP/release/release-pr" --base "$BASE" --changelog "$CHANGELOG" --within "$GITHUB_SHA" "${work[@]}" "${trigger[@]}" "${shipyard[@]}" "${by[@]}"
 
       # A cut prepared again writes `prepared-again/` in place of the release-pr files, applied or refused, so it is read even when
       # the cut failed (a refused level). Its PR and outcome are the job's outputs; both stay empty for every other cut.
@@ -391,6 +418,30 @@ jobs:
           echo 'carried=true' >> "$GITHUB_OUTPUT"
           echo 'Carried, not cut: no branch, release PR or version number was made. The note:'
           cat "$CARRIED_NOTE"
+
+      # Under `branch-by: app` a cut that made release commits wrote its request in place of the ref (lib/api-commit.js): a new
+      # branch, a re-ship, a patch, or a prepared-again commit onto an open release PR's branch. The output is `true` only then; a
+      # cut by the job's token, and a carried range, leave it empty.
+      - name: Read the release branch request
+        id: request
+        shell: bash
+        env:
+          REQUEST_FILE: ${{ runner.temp }}/release/release-pr/release-branch.json
+        run: |
+          if [[ ! -f "$REQUEST_FILE" ]]; then echo 'No release branch request: the cut placed its own branch, or made none.'; exit 0; fi
+          [[ "$BRANCH_BY" = app ]] || { echo '::error title=Cut::the cut wrote release-branch.json, but branch-by is not app'; exit 2; }
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          echo 'The release branch is asked for, not placed: the caller'"'"'s await job (release-branch.yml) asks the release App to place it.'
+          cat "$REQUEST_FILE"
+
+      - name: Upload the release branch request
+        if: steps.request.outputs.requested == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-branch
+          path: ${{ runner.temp }}/release/release-pr/release-branch.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload the carried artifact
         if: steps.carried.outputs.carried == 'true'

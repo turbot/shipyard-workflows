@@ -53,7 +53,7 @@ on:
         type: string
         default: ''
       armed-label:
-        description: The label whose author drove a change. Left empty, it is the fleet's ready label under either name.
+        description: The label whose author drove a change. Left empty, it is the fleet's ready label.
         type: string
         default: ''
       status-only:
@@ -141,6 +141,7 @@ jobs:
       - name: Run the release check
         shell: bash
         env:
+          SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
           TAG_PREFIX: ${{ inputs.tag-prefix }}
           CHANGELOG_PATH: ${{ inputs.changelog }}
@@ -158,6 +159,7 @@ jobs:
           args+=(--automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS")
           [ -n "$FLEET_LOGINS" ] && args+=(--fleet-logins "$FLEET_LOGINS")
           [ "$STATUS_ONLY" = true ] && args+=(--status-only)
+          [ -n "$SHIPYARD_SHA" ] && args+=(--shipyard-sha "$SHIPYARD_SHA")
           node shipyard/bin/shipyard release-check "${args[@]}"
 
   # The same check, reading the approver team (`read-team`): in the caller's `release` environment, with the release App's token.
@@ -259,6 +261,7 @@ jobs:
       - name: Run the release check with the approver team
         shell: bash
         env:
+          SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
           APPROVERS_TOKEN: ${{ steps.team.outputs.token }}
           TAG_PREFIX: ${{ inputs.tag-prefix }}
@@ -277,4 +280,5 @@ jobs:
           args+=(--automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS")
           [ -n "$FLEET_LOGINS" ] && args+=(--fleet-logins "$FLEET_LOGINS")
           [ "$STATUS_ONLY" = true ] && args+=(--status-only)
+          [ -n "$SHIPYARD_SHA" ] && args+=(--shipyard-sha "$SHIPYARD_SHA")
           node shipyard/bin/shipyard release-check "${args[@]}"
