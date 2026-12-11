@@ -76,9 +76,14 @@
         "cut": {
           "actions": "read",
           "contents": "write",
-          "id-token": "write",
           "issues": "read",
           "pull-requests": "read"
+        },
+        "detect": {
+          "contents": "read"
+        },
+        "find": {
+          "id-token": "write"
         }
       }
     },

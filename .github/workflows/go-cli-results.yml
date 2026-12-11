@@ -39,9 +39,9 @@ on:
         type: string
         default: .goreleaser.yml
       goreleaser-version:
-        description: The goreleaser version to install (the action's `version`).
+        description: The goreleaser version to install (the action's `version`), one exact version such as v2.20.3. Never `latest` nor a range. It is a version at least 14 days old.
         type: string
-        default: ~> v2
+        default: v2.20.3
       go-version-file:
         description: The file that names the Go version, relative to the repo.
         type: string
@@ -97,7 +97,7 @@ jobs:
           path_ok() { [[ "$1" =~ ^[A-Za-z0-9._/-]+$ && "$1" != -* && "$1" != /* && "$1" != *..* ]]; }
           path_ok "$CONFIG" || fail 'goreleaser-config must be a path inside the repo'
           path_ok "$GO_VERSION_FILE" || fail 'go-version-file must be a path inside the repo'
-          [[ "$GORELEASER_VERSION" =~ ^(~>[[:space:]]*)?(latest|v?[0-9]+(\.[0-9]+){0,2})$ ]] || fail 'goreleaser-version is latest, a version, or ~> and a version'
+          [[ "$GORELEASER_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'goreleaser-version is one exact version, such as v2.20.3'
           [[ "$RUNNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail 'runner is the name of a runner, such as ubuntu-latest'
           [[ -z "$PLATFORM" || "$PLATFORM" =~ ^linux/(amd64|arm64)$ ]] || fail 'platform is linux/amd64 or linux/arm64'
           [[ -z "$BUILD_IMAGE" || "$BUILD_IMAGE" =~ ^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]] || fail 'build-image is a container image name, such as ghcr.io/example/builder:v1'

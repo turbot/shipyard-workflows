@@ -8,7 +8,7 @@
 # It runs in the product repo, on its working branch, as the caller's own job: the hook takes
 # only a run of the workflow the repo's declaration names, in that repo. The steps, in order, each
 # stopping the job when it fails, so nothing is written to the remote after a refusal:
-#   1. make the facts at the prep job's commit (`shipyard facts`);
+#   1. make the facts at the prep job's commit (`shipyard facts`), with the breaking signs the `detect` job made (below);
 #   2. check the prep file against those facts (`shipyard lint-prep`), so a prep file made for
 #      another commit, or one that fails the lint, never gets further;
 #   3. cut (`shipyard cut`): the commit with only the CHANGELOG section (the facts and notes ride in the PR body), made through GitHub's
@@ -42,20 +42,25 @@
 # (`by hand`, `release:now`, `re-ship`, `prepare again`), cuts as it always has; a re-ship, a light release and a patch are never carried.
 #
 # Who writes `release/<version>` (input `branch-by`, #929). `token`, the default, is the job's own token, as it always was: the cut
-# makes the commits and the ref itself, with the five permissions below and nothing more.
+# makes the commits and the ref itself, with the cut job's permissions below and nothing more.
 # `app` writes no ref: the commits are made the same way, and the cut uploads the artifact `release-branch` (`release-branch.json`,
 # the request lib/release-branch.js reads) and sets the output `branch-request` to `true`. The area's release App then places the
 # ref from `main`; this job holds no key and starts nothing. The caller opts in with two edits to its own file: `branch-by: app`
 # on its job that calls this file, and a job after it, run when this one's output `branch-request` is `true`, that calls the
 # published `release-branch.yml` with the step `await`, granted `actions` write, `contents` read and `id-token` write and passed no
-# secret (the key stays on `main`); it asks for the branch and waits for it. The header of release-branch.yml shows that job. This
-# job keeps the five permissions below.
+# secret (the key stays on `main`); it asks for the branch and waits for it. The header of release-branch.yml shows that job. The
+# cut job keeps its permissions below.
 #
 # The router passes `app` where `main` holds `shipyard-release.yml` and `.github/shipyard.yml` (the `branch` job runs there), and
 # runs that job itself (`branch-await`). Any other value of `branch-by` (empty is `token`) fails the job before anything is written.
 #
+# Three jobs. `find` checks the inputs and learns this workflow's commit, and is the only job with an OIDC permission. `detect`
+# runs the repo's breaking-change detector, the one piece of the repo's code the cut runs, with a token that reads the repo and
+# nothing more, and hands its signs on as an artifact. `cut` does the steps above with the write token, reads the signs as data and
+# runs none of the repo's code (THREAT-MODEL.md, item 23).
+#
 # Nothing from the caller's inputs goes into a shell line: each reaches a step as an environment
-# variable and is checked there. The caller's code is never run with the token in its environment.
+# variable and is checked there.
 
 name: Cut a release
 
@@ -138,25 +143,16 @@ on:
 permissions: {}
 
 jobs:
-  cut:
-    name: cut
+  # Only this job asks for an OIDC token, and it runs no code of the repo's: it checks the inputs, so nothing runs before they
+  # pass, and learns which commit of this workflow runs (`job_workflow_sha`), the commit of shipyard the other two jobs check out.
+  find:
+    name: find
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Two cuts at once would race for the same branch.
-    concurrency:
-      group: shipyard-cut-${{ github.repository }}
-      cancel-in-progress: false
+    timeout-minutes: 10
     permissions:
-      contents: write       # make the commit and release/<version> through the API (the caller's token)
-      pull-requests: read   # the facts read each PR; the cut looks for candidates holding a number
-      actions: read         # download the prep job's artifact
-      issues: read          # the facts read the issue a fleet chore PR closes, for its marker: without it a private repo answers 403 and the cut's facts lose the chore's flag
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
     outputs:
-      prepared-again-pr: ${{ steps.again.outputs.pr }}
-      prepared-again: ${{ steps.again.outputs.outcome }}
-      carried: ${{ steps.carried.outputs.carried }}
-      branch-request: ${{ steps.request.outputs.requested }}
+      sha: ${{ steps.self.outputs.sha }}
     env:
       COMMIT: ${{ inputs.commit }}
       PREP_RUN: ${{ inputs.prep-run }}
@@ -235,18 +231,116 @@ jobs:
           });
           JS
 
+  # The repo's breaking-change detector (`breaking.detector` in its config) is the repo's own code, so it runs here and never in
+  # the cut job: this job's token reads the repo and nothing more, and it holds no OIDC permission. A step of a job runs as the
+  # same user as every other step of it, so a token in any step's environment, or in the runner's memory, is within reach of the
+  # code a step runs: only a job of its own is a boundary. `shipyard facts --detect-only` reads the range as the facts do and
+  # writes the detector's signs, with the range, the commit and the tree they are for, as the artifact `breaking-signs`, which the
+  # cut job's facts read as data and refuse for any other range. A re-ship makes no facts, so it skips this job.
+  detect:
+    name: detect
+    needs: find
+    if: inputs.reship == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read        # the commit and its tags, and the repo's settings and newest release through the API
+    env:
+      COMMIT: ${{ inputs.commit }}
+      TAG_PREFIX: ${{ inputs.tag-prefix }}
+      PATCH: ${{ inputs.patch }}
+      FIXES: ${{ inputs.fixes }}
+    steps:
       - name: Check out shipyard at that commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turbot/shipyard-workflows
-          ref: ${{ steps.self.outputs.sha }}
+          ref: ${{ needs.find.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # The prep job's commit with every tag, as the cut job checks it out, so the range starts at the same tag. No credentials stay
+      # in the checkout.
+      - name: Check out the repo at the prep job's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          path: caller
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      # A repo with no detector gets a file that says so, with no signs. A patch's detector runs on the base's tip with the fixes
+      # picked on, as the facts read it.
+      - name: Run the breaking-change detector
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/signs"
+          patch=()
+          if [[ "$PATCH" = true ]]; then patch=(--fixes "$FIXES" --work-branch "$GITHUB_REF_NAME"); fi
+          node shipyard/bin/shipyard facts --detect-only --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --tag-prefix "$TAG_PREFIX" --dir caller --out "$RUNNER_TEMP/signs/signs.json" "${patch[@]}"
+
+      - name: Upload the signs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: breaking-signs
+          path: ${{ runner.temp }}/signs/signs.json
+          if-no-files-found: error
+          retention-days: 1
+
+  cut:
+    name: cut
+    needs: [find, detect]
+    # A re-ship skips `detect`; every other cut runs only once it passed.
+    if: >-
+      !cancelled()
+      && needs.find.result == 'success'
+      && (needs.detect.result == 'success' || (needs.detect.result == 'skipped' && inputs.reship != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Two cuts at once would race for the same branch.
+    concurrency:
+      group: shipyard-cut-${{ github.repository }}
+      cancel-in-progress: false
+    # It runs none of the repo's code: the detector ran in `detect`. It holds no OIDC permission: `find` learned the commit.
+    permissions:
+      contents: write       # make the commit and release/<version> through the API (the caller's token)
+      pull-requests: read   # the facts read each PR; the cut looks for candidates holding a number
+      actions: read         # download the prep job's artifact
+      issues: read          # the facts read the issue a fleet chore PR closes, for its marker: without it a private repo answers 403 and the cut's facts lose the chore's flag
+    outputs:
+      prepared-again-pr: ${{ steps.again.outputs.pr }}
+      prepared-again: ${{ steps.again.outputs.outcome }}
+      carried: ${{ steps.carried.outputs.carried }}
+      branch-request: ${{ steps.request.outputs.requested }}
+    env:
+      COMMIT: ${{ inputs.commit }}
+      PREP_RUN: ${{ inputs.prep-run }}
+      PREP_FILE: ${{ inputs.prep-file }}
+      TAG_PREFIX: ${{ inputs.tag-prefix }}
+      BASE: ${{ inputs.base }}
+      CHANGELOG: ${{ inputs.changelog }}
+      PROFILE: ${{ inputs.profile }}
+      RESHIP: ${{ inputs.reship }}
+      PATCH: ${{ inputs.patch }}
+      FIXES: ${{ inputs.fixes }}
+      TRIGGER: ${{ inputs.trigger }}
+      BRANCH_BY: ${{ inputs.branch-by }}
+    steps:
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ needs.find.outputs.sha }}
           path: shipyard
           persist-credentials: false
 
       # The prep job's commit, with every tag and branch: the facts read the tags, the cut looks at
       # the remote branches, and the cut checks the commit is in the history of this run's own
       # (a re-ship's or a patch's: it is the tip of the base's).
-      # No credentials stay in the checkout: the facts' detector is the repo's own code.
+      # No credentials stay in the checkout.
       - name: Check out the repo at the prep job's commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -307,6 +401,16 @@ jobs:
           GOBIN="$RUNNER_TEMP/api-tool" go install "golang.org/x/exp/cmd/apidiff@$APIDIFF_VERSION"
           echo "$RUNNER_TEMP/api-tool" >> "$GITHUB_PATH"
 
+      # The detector's signs, from the `detect` job of this run. They are data: the facts check them against the range.
+      - name: Download the signs
+        if: env.RESHIP == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: breaking-signs
+          path: ${{ runner.temp }}/signs
+
+      # The facts read the breaking signs from the file (`--signs`) and run no detector: none of the repo's code runs beside this
+      # job's write token.
       - name: Make the facts
         shell: bash
         env:
@@ -316,7 +420,7 @@ jobs:
           # A patch's facts list its fixes, the merge commits of the working branch this run started on.
           patch=()
           if [[ "$PATCH" = true ]]; then patch=(--fixes "$FIXES" --work-branch "$GITHUB_REF_NAME"); fi
-          node shipyard/bin/shipyard facts --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --tag-prefix "$TAG_PREFIX" --base "$BASE" --dir caller --out "$RUNNER_TEMP/release/facts.json" "${patch[@]}"
+          node shipyard/bin/shipyard facts --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --tag-prefix "$TAG_PREFIX" --base "$BASE" --dir caller --out "$RUNNER_TEMP/release/facts.json" --signs "$RUNNER_TEMP/signs/signs.json" "${patch[@]}"
 
       # Refuses a prep file made for another range, and one that fails the lint: the job stops here.
       - name: Check the prep file against the facts
@@ -329,7 +433,7 @@ jobs:
       - name: Cut the release
         shell: bash
         env:
-          SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
+          SHIPYARD_SHA: ${{ needs.find.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           # The commit of this Shipyard goes into the release data, so a later step can tell which Shipyard cut the release.
