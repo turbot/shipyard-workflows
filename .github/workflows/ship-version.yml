@@ -1,0 +1,110 @@
+# The first job of a repo's own `ship.yml`: it answers whether this run may ship, and which release it ships. A repo calls it as
+#
+#   version:
+#     uses: turbot/shipyard-workflows/.github/workflows/ship-version.yml@v0
+#
+# and its later jobs read `needs.version.outputs.version`, `.tag`, `.pr`, `.redeploy` and `.attempt`. It runs `shipyard ship-version`
+# (lib/ship-version.js), which refuses, by failing the job so that no job that needs it runs, every start that is not
+#
+#   - a `workflow_dispatch` run,
+#   - on a release branch (`main`, `main-<x>` or `main-<x.y>`) at that branch's tip,
+#   - of the merge of a release PR that follows every rule, whose release is untagged (the release's own ship) or tagged at this
+#     very commit and started by a person with write access (a redeploy).
+#
+# It takes no input and trusts none: the event, the ref, the commit and the account that started the run are the calling
+# workflow's own, which a called workflow sees as its `github` context, and the release is read from GitHub.
+#
+# `attempt` is the run attempt this check ran in. GitHub re-runs a job and the jobs that need it, never the jobs it needs, so a
+# re-run of a deploy job alone reuses the answer of an earlier attempt. A deploy job compares `attempt` with its own
+# `GITHUB_RUN_ATTEMPT` and deploys nothing when they differ: the whole run must be re-run for a new answer.
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to
+# .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
+# `v<major>` (`v0`), the tag each release moves to its own commit.
+#
+# It runs no code of the caller's, checks nothing of the caller's out and holds no key: a read-only token. The calling job must
+# grant `contents: read`, `pull-requests: read` and `id-token: write`.
+
+name: Ship version
+
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: The version of the release this run ships, with no prefix.
+        value: ${{ jobs.version.outputs.version }}
+      tag:
+        description: The tag of the release this run ships.
+        value: ${{ jobs.version.outputs.tag }}
+      pr:
+        description: The number of the release PR the run ships.
+        value: ${{ jobs.version.outputs.pr }}
+      redeploy:
+        description: true when the release is tagged already and a person redeploys it, so no tag follows. false when this is the release's own ship.
+        value: ${{ jobs.version.outputs.redeploy }}
+      attempt:
+        description: The run attempt this check ran in. A deploy job compares it with its own GITHUB_RUN_ATTEMPT and deploys nothing when they differ, so a re-run of that job alone cannot reuse an earlier answer.
+        value: ${{ jobs.version.outputs.attempt }}
+
+permissions: {}
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read        # this workflow's own commit, the release PR's files and the branch's tip
+      pull-requests: read   # the release PR the commit was merged as
+      id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      pr: ${{ steps.version.outputs.pr }}
+      redeploy: ${{ steps.version.outputs.redeploy }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+      # workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/ship-version.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows ship-version.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Ship version::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # A refusal prints `::error::` and exits 1, so this step and the job fail and no job that needs it runs.
+      - name: Find the version
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node shipyard/bin/shipyard ship-version

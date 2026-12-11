@@ -32,7 +32,7 @@
 #   dispatch `ask`                      the Slack ask (ask.yml), on the default branch
 #   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml), then tag (tag.yml), then the merge-back
 #                                       (merge-back.yml), a go-cli's Homebrew formula (homebrew.yml), the changelog page, the
-#                                       announcement (announce.yml) and the repo's `afterShip` workflows and `test-shipped.yml`
+#                                       announcement (announce.yml) and the repo's `test-shipped.yml`
 #   dispatch `shipped`                  the tag (tag.yml) for a `/shipped` comment, on the release PR's base branch, then the announcement
 #   dispatch `reship`                   the cut of a re-ship (cut.yml), on the default branch, and the wait for its branch as after a
 #                                       cut (branch-await); none for a repo that owns its cut
@@ -41,9 +41,9 @@
 #   dispatch `prerelease-files`         the build of a prerelease's files by kind (a go-cli's, go-cli-prerelease-build.yml), on the
 #                                       work branch: the dispatch the `prerelease` run above makes, never on `main`
 #   dispatch `announce`                 the announcement (announce.yml) of the tag `args.tag` names, on the default branch
-#   dispatch `after-ship-report`        the report of the repo's `afterShip` workflows (after-ship-report.yml): a reply in the release's
+#   dispatch `after-ship-report`        the report of the repo's `test-shipped.yml` (after-ship-report.yml): a reply in the release's
 #                                       Slack thread and a comment on the release PR, on the default branch. The `after-ship` job of a push
-#                                       dispatches it, once the workflows it started have ended
+#                                       dispatches it, once the workflow it started has ended
 #   dispatch `prepare-again`            a `/prepare-again` request on an open release PR (prepare-again.yml), on its base branch:
 #                                       checks it, files a prep job for the release and replies on the PR
 #   dispatch `branch`                   the release branch a cut run asked for (`shipyard release-branch --place`), placed with the
@@ -81,8 +81,8 @@
 # the tag (the tag job is called with `merge-back: false`), so a merge-back that needs a person never fails the tag. A repo that owns
 # `tag` still gets the merge-back, which waits up to 45 minutes for that tag to appear. Where that tag comes only from the repo's
 # `/shipped` flow (its own tag.yml caller runs on a comment, passes no ship-result and leaves merge-back on), the push does not wait: its merge-back ends well at once when
-# there is no tag, for that flow merges back itself. The announcement and the `afterShip`
-# workflows follow the tag this run made, or the one the merge-back found; a repo's own tag workflow also ends with a dispatch of
+# there is no tag, for that flow merges back itself. The announcement and `test-shipped.yml`
+# follow the tag this run made, or the one the merge-back found; a repo's own tag workflow also ends with a dispatch of
 # the action `announce` (README, "Owning a flow"), and announce.yml posts each output once per tag, so the two never post twice.
 # The formula. A Go CLI's Homebrew job follows the tag job's pass and never a tag that failed or was not made: it needs the tag and
 # runs only when this run made one. It writes the formula into the tap from the Release's files (homebrew.yml), with the tap, the
@@ -121,7 +121,7 @@
 #
 # Each job asks only for what the workflow it calls needs; the workflow-level grant is none, so a job that named none would get
 # none. The secrets come by name, never `secrets: inherit`, and a secret a repo lacks arrives empty; each job passes on only the
-# one its workflow reads. Each job that enters an environment (the ask and the afterShip report, `slack`; the gate, the tag, the merge-back, a
+# one its workflow reads. Each job that enters an environment (the ask and the after-ship report, `slack`; the gate, the tag, the merge-back, a
 # prerelease, a `/prepare-again` request, the release check and the placing of a release branch, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
 # started by the record's own token (`github-actions[bot]`), the fleet's Apps or a person, never another bot. The bots are named
 # by user ID (`github.actor_id`; `ACTOR_IDS` in lib/openers.js holds the IDs), so a renamed App needs no change here and an
@@ -1177,7 +1177,7 @@ jobs:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   # ---------------------------------------------------------------------------
-  # A push to a release branch (the merged release PR): ship, tag, merge-back, announce, afterShip. A repo that owns ship or tag
+  # A push to a release branch (the merged release PR): ship, tag, merge-back, announce, after-ship. A repo that owns ship or tag
   # has no job for it (the route job's decision); a push that is no release passes through each job with nothing to do.
 
   # A Go CLI's build at the merge: goreleaser with the version from the release PR, publishing nothing; the tag job attaches the
@@ -1467,9 +1467,9 @@ jobs:
     secrets:
       slack-token: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
 
-  # The repo's own workflows named in `afterShip` (tailpipe's distro test) and its `test-shipped.yml`, started on the default branch with the tag as their
+  # The repo's own `test-shipped.yml` (tailpipe's distro test), started on the default branch with the tag as its
   # `version` input, once the tag is out: this run's, or, for a repo that owns its tag, the one the merge-back found. The job waits for
-  # each run to end, up to the repo's `afterShipWaitMinutes` (30 by default; the job's own limit is that and a quarter hour more),
+  # the run to end, up to the repo's `afterShipWaitMinutes` (30 by default; the job's own limit is that and a quarter hour more),
   # then hands the results to the `after-ship-report` job below and fails when one did not pass, so this run shows red: a workflow
   # that cannot be started, one that fails and one that does not end in time are each named. Shipyard reports the result, never the
   # repo's workflow. The job reads no file of the repo's: it runs Shipyard's own code, at the commit this workflow is, with the token
@@ -1481,7 +1481,7 @@ jobs:
     if: >-
       !cancelled()
       && needs.route.result == 'success'
-      && contains(fromJSON(needs.route.outputs.flows), 'afterShip')
+      && contains(fromJSON(needs.route.outputs.flows), 'after-ship')
       && github.event_name == 'push'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
       && (needs.tag.outputs.tag != '' || needs.merge-back.outputs.tag != '')
@@ -1515,7 +1515,7 @@ jobs:
             if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
             require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
           })().catch((e) => {
-            console.log(`::error title=afterShip::${e.message}`);
+            console.log(`::error title=after-ship::${e.message}`);
             process.exit(2);
           });
           JS
@@ -1529,7 +1529,7 @@ jobs:
           persist-credentials: false
 
       # Inputs reach the command as environment, never as shell text. Exit 1 is a workflow that did not pass.
-      - name: Start the afterShip workflows, wait for them and report
+      - name: Start test-shipped.yml, wait for it and report
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1541,7 +1541,7 @@ jobs:
           node shipyard/bin/shipyard after-ship --tag "$TAG" --workflows "$WORKFLOWS" --ref "$REF" --wait-minutes "$WAIT"
 
   # The report of those workflows, in the release's Slack thread and as a comment on the release PR (docs/release-gate.md, "What
-  # afterShip reports"): the `after-ship` job above dispatches it on the default branch, where the `slack` environment lets it run, with the tag and what each
+  # test-shipped.yml reports"): the `after-ship` job above dispatches it on the default branch, where the `slack` environment lets it run, with the tag and what each
   # workflow came to. A failure, a time-out and a workflow that did not start tag the area's approvers; a pass is one short reply.
   # The bot token is the org's, passed by name as for the ask.
   after-ship-report:

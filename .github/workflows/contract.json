@@ -660,6 +660,17 @@
         }
       }
     },
+    "ship-version.yml": {
+      "inputs": [],
+      "secrets": [],
+      "jobs": {
+        "version": {
+          "contents": "read",
+          "id-token": "write",
+          "pull-requests": "read"
+        }
+      }
+    },
     "site-docs-preview.yml": {
       "inputs": [
         "ref-name"
