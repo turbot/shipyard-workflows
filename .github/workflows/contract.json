@@ -77,6 +77,7 @@
           "actions": "read",
           "contents": "write",
           "id-token": "write",
+          "issues": "read",
           "pull-requests": "read"
         }
       }
@@ -514,6 +515,7 @@
           "actions": "read",
           "contents": "write",
           "id-token": "write",
+          "issues": "read",
           "pull-requests": "read"
         },
         "gate": {
@@ -591,6 +593,7 @@
           "actions": "read",
           "contents": "write",
           "id-token": "write",
+          "issues": "read",
           "pull-requests": "read"
         },
         "route": {

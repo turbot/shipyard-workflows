@@ -136,7 +136,7 @@ Apart from a cut prepared again ([below](#a-cut-prepared-again)), a cut only eve
 
 ```yaml
   cut:
-    permissions: { contents: write, pull-requests: read, actions: read, id-token: write }
+    permissions: { contents: write, pull-requests: read, actions: read, issues: read, id-token: write }
     uses: turbot/shipyard-workflows/.github/workflows/cut.yml@v0
     with: { commit: "${{ inputs.commit }}", prep-run: "${{ inputs.prep-run }}", branch-by: app }
   await:

@@ -42,14 +42,14 @@
 # (`by hand`, `release:now`, `re-ship`, `prepare again`), cuts as it always has; a re-ship, a light release and a patch are never carried.
 #
 # Who writes `release/<version>` (input `branch-by`, #929). `token`, the default, is the job's own token, as it always was: the cut
-# makes the commits and the ref itself, with the four permissions below and nothing more, so a repo's own caller is unchanged.
+# makes the commits and the ref itself, with the five permissions below and nothing more.
 # `app` writes no ref: the commits are made the same way, and the cut uploads the artifact `release-branch` (`release-branch.json`,
 # the request lib/release-branch.js reads) and sets the output `branch-request` to `true`. The area's release App then places the
 # ref from `main`; this job holds no key and starts nothing. The caller opts in with two edits to its own file: `branch-by: app`
 # on its job that calls this file, and a job after it, run when this one's output `branch-request` is `true`, that calls the
 # published `release-branch.yml` with the step `await`, granted `actions` write, `contents` read and `id-token` write and passed no
 # secret (the key stays on `main`); it asks for the branch and waits for it. The header of release-branch.yml shows that job. This
-# job keeps the four permissions below.
+# job keeps the five permissions below.
 #
 # The router passes `app` where `main` holds `shipyard-release.yml` and `.github/shipyard.yml` (the `branch` job runs there), and
 # runs that job itself (`branch-await`). Any other value of `branch-by` (empty is `token`) fails the job before anything is written.
@@ -150,6 +150,7 @@ jobs:
       contents: write       # make the commit and release/<version> through the API (the caller's token)
       pull-requests: read   # the facts read each PR; the cut looks for candidates holding a number
       actions: read         # download the prep job's artifact
+      issues: read          # the facts read the issue a fleet chore PR closes, for its marker: without it a private repo answers 403 and the cut's facts lose the chore's flag
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
     outputs:
       prepared-again-pr: ${{ steps.again.outputs.pr }}

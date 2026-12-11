@@ -502,6 +502,7 @@ jobs:
       contents: write       # the release commits, and release/<version> itself under branch-by token
       pull-requests: read
       actions: read         # download the prep job's artifact
+      issues: read          # cut.yml's job reads the issue a fleet chore PR closes
       id-token: write
     uses: ./.github/workflows/cut.yml
     with:
@@ -530,6 +531,7 @@ jobs:
       contents: write       # the release commits, and release/<version> itself under branch-by token
       pull-requests: read
       actions: read         # cut.yml's job asks for it (a prep job's artifact); a reship has none, and GitHub checks the grant
+      issues: read          # cut.yml's job asks for it (the facts read a chore's issue); a reship makes none
       id-token: write
     uses: ./.github/workflows/cut.yml
     with:

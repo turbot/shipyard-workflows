@@ -57,6 +57,24 @@ Two kinds of people read what you write, and neither knows how the product or Sh
 8. **The fields above the folds hold plain words only.** `headline`, `ask`, `checkFirst`, each change's `before` and `after`, `safety`, each of `risks`, `undo` and each `internal` text sit above the folds, and the lint refuses in them: ship, hold, level, major, minor, patch, drove, independent, second approver, record, prep, facts, cut, ship job, tag, merge back, digest, job, run, workflow, step, artifact, input, pin, evidence, not judged, made or asked for, today, and the facts' `internalTerms`; and a PR number, a commit, a file path, a config key or code in backticks, or an HTML code. Say what happens instead ("a failed check no longer stops a release", not "the record no longer judges the job"). A change's `name`, `text` and `ifWrong` are texts of the release notes: the page shows them too, but they are held to the notes' rules (step 6), and may name what a user types in a code span. The other fields (`managerNotes`, the level's reasons, the notes' summary) are not above the folds, and may use the words above.
 9. **Say each fact once, and short.** The page shows each change, `safety` and `undo` once, so do not repeat one in another: `safety` answers "could it break anything?" and does not restate a change; `after` does not restate `before`, and a change's `text` says it for a user, not the Before and Now again in other words. The lint renders the top as the page shows it and counts that: 25 lines at most (aim for 20), a paragraph of 25 words at most, and a table cell of 15 words at most. The rows of the table of changes are not in the 25 lines, and every change has its row, but each `before` and `after` is a cell of 15 words at most; a change's text keeps its own limit. A Now cell holds `after` alone, and the undo row holds the version the tool names, so keep each short.
 
+   **The limit of each field that shows in the top.** The page adds words of its own to some, and the lint counts what the page shows, so write to these and a first try passes:
+
+   | Field | Where it shows | Words at most |
+   |---|---|---|
+   | `headline` | the heading | 8 |
+   | each change's `before`, `after` | a cell of its row | 15 each |
+   | `safety.answer` | the heading of the could-it-break part | 4 |
+   | `safety.why` | one paragraph | 25 |
+   | each risk's `if` (with `untested` when set) | the If cell | 15 in all; "untested:" adds a word |
+   | each risk's `then` | the Then cell | 15 |
+   | `undo.how` with `undo.howLong` | the last Then cell, after "Go back to" and the version (4 words; "There is no earlier version", 5 words, on a first release) | 11 together; 10 on a first release |
+   | `checkFirst` | the Check first row | 15 |
+   | `duringDeploy` | the During the deploy row | 15 |
+   | each person step's `step` | the A person's step row, after the person's name | 13 |
+   | each `internal` text | with a table of changes, the first three share one paragraph ("Also N internal changes:", 4 words, comes first); with none, each is a bullet of its own | 12 each; 21 together for the first three, 18 when there are more than three |
+
+   A refusal for a line or a cell over its limit gives the line and cell and names the fields behind it, each with its word count and none of its words (`the cell is made from report.undo.how (13 words), report.undo.howLong (3 words)`). Cut those fields, and only those, to the limit.
+
 ## The steps
 
 1. **Read the facts.** Note `repo.name`, `repo.private`, `range`, each PR (`changelog`, `updateNeeds`, `issues`, `review`, `shipsNothing`, `dependencyOnly`, `ownBumps` when present: each bumped library of ours with its CHANGELOG `entries` between the two versions), `unattributed`, `breaking`, `callerNeeds` (when present), `api` (when present: a Go library's exported API, with `removed`, `changed` and `added` names, `goFilesChanged` and `modulePath.from` and `to`), `flags` and `internalTerms` (plus `publicRepos` and `privateHosts` when present).

@@ -32,7 +32,7 @@
 #          tag of a plugin release, as changelog-page.yml and announce.yml do for a CLI. `shipyard hub-announce` writes the
 #          changelog page on the site the caller's `site-map` names for the repo (a PR the hub App merges), posts the release's
 #          #releases line with SHIPYARD_SLACK_BOT_TOKEN, comments "Live in" on each issue the release closes, and then marks the
-#          release PR done (or held, when its page was refused), so the poll moves on to the repo's next release. It checks out no
+#          release PR done (or held, when its page was refused or its release data cannot be read), so the poll moves on to the repo's next release. It checks out no
 #          file of the plugin repo. It reads with a read-only token for the plugin repo; the site token (contents and pull requests
 #          write, for the one site repo in the caller's org) reaches only the page step; the plugin write token (issues and pull
 #          requests write, for that repo alone) reaches only the post and the comments. A token the App cannot make, or an empty
@@ -872,7 +872,8 @@ jobs:
             --area pipelings-hub --kind plugin --app-id "$HUB_APP_ID"
 
       # "Live in <tag>" on each issue the release closes, then the done marker when the page and the post are done, or the held
-      # marker when the page was refused (PAGE_DONE is `refused`), so the poll moves on to the repo's next release.
+      # marker when the page was refused (PAGE_DONE is `refused`) or the release data cannot be read (the resolve step failed with the
+      # reason, and the page was skipped), so the poll moves on to the repo's next release.
       - name: Comment Live in on the closed issues
         if: ${{ !cancelled() && steps.where.outputs.due == 'true' }}
         shell: bash
