@@ -26,8 +26,10 @@
 #                                       person. The start of the release check on the PR's base (check-start), as on a PR's event; then
 #                                       the record (record.yml with `recheck`), which waits up to 20 minutes for that check's answer and
 #                                       records the head from the release run the PR's page names, settling the draft, and starts the
-#                                       ask from its own step. No candidate is built, this run's own check job and ask job do not run,
-#                                       and a repo that owns its record gets the start of the check alone
+#                                       ask and the gate from its own steps. No candidate is built, and this run's own check job and ask
+#                                       job do not run. On `main`, a record that did not succeed (it refuses a release cut too far back)
+#                                       or did not run (a repo that owns its record) starts no gate, so the gate (release-gate.yml) runs
+#                                       here after it and re-judges `shipyard/release`; a record that succeeded started it, and it does not
 #   dispatch `gate`                     the release gate (release-gate.yml), on `main`
 #   dispatch `ask`                      the Slack ask (ask.yml), on the default branch
 #   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml), then tag (tag.yml), then the merge-back
@@ -91,7 +93,8 @@
 # homepage and license from the file or, when it names none, from the repo on GitHub. A repo that owns its ship or its tag runs
 # its own Homebrew job.
 #
-# A Go CLI built with cgo ships and tags like any other, in the build image its `build.image` names. A `shipped` dispatch is
+# A Go CLI built with cgo ships and tags like any other, in the build image its `build.image` names, or in the environment
+# `build.environments` names for each of its targets (its candidate and its prerelease too: `build-environments`). A `shipped` dispatch is
 # the `/shipped` comment's second run, and may name the artifact of a run the repo's own ship uploaded (`args.assets` and
 # `args.assets-run-id`, which become the tag job's `assets` and `assets-run-id`); a tag it makes is announced by the announce job,
 # which reads the `shipped` job's tag as it reads the tag job's. A prerelease's files are built on the work branch, never under
@@ -169,6 +172,7 @@ jobs:
     permissions:
       contents: read   # check out the repo's files at the event's commit, as data, read the repo's area and default branch, and a release PR's head's workflow files
       id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
+      pull-requests: read   # the release PR a dispatch names (`gh api repos/.../pulls/<n>`): a private repo's pull requests need it, a public repo's do not
       statuses: read   # the shipyard/candidate-test status on a release PR's head, for a repo with its own candidate test
       actions: read    # the test run that status links to
     outputs:
@@ -203,6 +207,9 @@ jobs:
       runner: ${{ steps.route.outputs.runner }}
       platform: ${{ steps.route.outputs.platform }}
       siblings: ${{ steps.route.outputs.siblings }}
+      build-environments: ${{ steps.route.outputs.build-environments }}
+      max-glibc: ${{ steps.route.outputs.max-glibc }}
+      max-glibcxx: ${{ steps.route.outputs.max-glibcxx }}
       tag-note: ${{ steps.route.outputs.tag-note }}
       page-targets: ${{ steps.route.outputs.page-targets }}
       after-ship: ${{ steps.route.outputs.after-ship }}
@@ -748,6 +755,9 @@ jobs:
       runner: ${{ needs.route.outputs.runner }}
       platform: ${{ needs.route.outputs.platform }}
       siblings: ${{ needs.route.outputs.siblings }}
+      environments: ${{ needs.route.outputs.build-environments }}
+      max-glibc: ${{ needs.route.outputs.max-glibc }}
+      max-glibcxx: ${{ needs.route.outputs.max-glibcxx }}
 
   candidate-go-library:
     name: candidate
@@ -795,6 +805,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write   # start shipyard-release.yml on the base branch
+      pull-requests: read   # the PR's base branch, when the route job gave none: a private repo's pull requests need it
     outputs:
       at: ${{ steps.start.outputs.at }}
     steps:
@@ -900,8 +911,9 @@ jobs:
     # results, and the route job warns why.
     # A `recheck` builds and tests nothing: the record (record.yml `recheck`) reads the release run the PR's page names, judged as a
     # review judges it, waits up to 20 minutes for the answer of the check check-start started (`release-check-wait-minutes`), and
-    # settles the draft and starts the ask as a first record does. Its `if:` names no check job's result: a check run that a newer
-    # one in the repo's group cancelled or replaced, or one that failed or never started, never skips it.
+    # settles the draft and starts the ask and the gate as a first record does (the gate job below runs when it did not succeed).
+    # Its `if:` names no check job's result: a check run that a newer one in the repo's group cancelled or replaced, or one that
+    # failed or never started, never skips it.
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -1148,14 +1160,23 @@ jobs:
     secrets:
       SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
 
-  # Enters the `release` environment, which allows `main` only.
+  # Enters the `release` environment, which allows `main` only. A `gate` dispatch (the record's own start, or a person's) runs it at
+  # once: the record job is skipped then, and `!cancelled()` keeps that from skipping this one. A `recheck` runs it only after its
+  # record ended without success or was skipped (#1025): a record that succeeds starts the gate itself, so it never runs twice, but
+  # one that refuses (a release cut too far back by an older Shipyard) or does not run (a repo that owns its record) starts none, and
+  # this job re-judges `shipyard/release` on the running Shipyard. The two actions whose flows hold the gate are named, so no other
+  # reaches it by this clause. A recheck on `main-<x.y>` runs no gate, as no gate runs there, and one the route refused runs nothing.
   gate:
     name: gate
-    needs: route
+    needs: [route, record]
     if: >-
-      contains(fromJSON(needs.route.outputs.flows), 'gate')
+      !cancelled()
+      && needs.route.result == 'success'
+      && contains(fromJSON(needs.route.outputs.flows), 'gate')
       && github.event_name == 'workflow_dispatch'
       && github.ref == 'refs/heads/main'
+      && (github.event.inputs.action == 'gate'
+      || (github.event.inputs.action == 'recheck' && needs.record.result != 'success'))
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
     permissions:
@@ -1201,6 +1222,9 @@ jobs:
       runner: ${{ needs.route.outputs.runner }}
       platform: ${{ needs.route.outputs.platform }}
       siblings: ${{ needs.route.outputs.siblings }}
+      environments: ${{ needs.route.outputs.build-environments }}
+      max-glibc: ${{ needs.route.outputs.max-glibc }}
+      max-glibcxx: ${{ needs.route.outputs.max-glibcxx }}
 
   # A service, docs site or Shipyard-kind repo's own deploy (#961): `.github/workflows/ship.yml` on the pushed release branch, for a
   # repo that owns neither ship nor tag (the route job's `ship-hook` flow). `shipyard ship-hook` takes a run of that file at the
@@ -1690,6 +1714,7 @@ jobs:
       runner: ${{ needs.route.outputs.runner }}
       platform: ${{ needs.route.outputs.platform }}
       siblings: ${{ needs.route.outputs.siblings }}
+      environments: ${{ needs.route.outputs.build-environments }}
       artifact: ${{ format('{0}-{1}', needs.route.outputs.assets, needs.route.outputs.pre-tag) }}   # <assets>-<tag>, the name the prerelease's build and publish steps look for
 
   # After the start and, for a kind that has files, after their build: a build that failed or was skipped publishes nothing, so no

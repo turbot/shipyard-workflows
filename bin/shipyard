@@ -36,6 +36,7 @@ const STEPS = {
   'changelog-page': () => require('../lib/changelog-page-command'),
   'open-release-pr': () => require('../lib/open-release-pr-command'),
   'cli-results': () => require('../lib/cli-results-command'),
+  'linux-binaries': () => require('../lib/linux-binaries-command'),
   'config-check': () => require('../lib/config-command'),
   route: () => require('../lib/route-command'),
   'ci-workflows': () => require('../lib/ci-workflows-command'),

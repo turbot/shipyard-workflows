@@ -147,7 +147,8 @@
       "jobs": {
         "build": {
           "contents": "read"
-        }
+        },
+        "merge": {}
       }
     },
     "go-cli-results.yml": {
@@ -157,6 +158,10 @@
       ],
       "secrets": [],
       "jobs": {
+        "merge": {
+          "contents": "read",
+          "id-token": "write"
+        },
         "results": {
           "contents": "read",
           "id-token": "write"
@@ -167,6 +172,7 @@
       "inputs": [],
       "secrets": [],
       "jobs": {
+        "merge": {},
         "ship": {
           "contents": "read",
           "id-token": "write",
@@ -509,7 +515,8 @@
           "pull-requests": "read"
         },
         "check-start": {
-          "actions": "write"
+          "actions": "write",
+          "pull-requests": "read"
         },
         "ci-prepared-again": {
           "contents": "read",
@@ -605,6 +612,7 @@
           "actions": "read",
           "contents": "read",
           "id-token": "write",
+          "pull-requests": "read",
           "statuses": "read"
         },
         "ship": {

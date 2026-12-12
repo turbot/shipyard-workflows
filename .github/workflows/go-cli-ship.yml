@@ -70,6 +70,18 @@ on:
         description: 'Public repos the build needs beside this one (a go.mod `replace ../name`), comma-separated, each <owner>/<name> or <owner>/<name>@<branch or tag>. Cloned at that ref, with no credential, next to the repo. Left empty, none.'
         type: string
         default: ''
+      environments:
+        description: 'The build environments, one for each set of targets that needs its own (docs/release-cli.md, "A build environment for each OS"): a JSON list of objects, each with a name (lower-case letters, digits and hyphens), and a runner, image, platform and goreleaser file of its own (any left empty takes the input of that name, the runner ubuntu-latest). Each environment builds what its goreleaser file names, in its own job, and the release is every file they made with one checksums.txt. Given, build-image and platform are left empty. Left empty, one build, with the inputs above.'
+        type: string
+        default: ''
+      max-glibc:
+        description: 'The newest glibc version the Linux binaries may need, such as 2.28. Given, a release whose Linux binary needs a newer one fails before anything is published, naming the binary and the versions, and so does one whose binary reports a Go version other than the `toolchain` line of go-version-file. Left empty, no binary is checked.'
+        type: string
+        default: ''
+      max-glibcxx:
+        description: 'The newest GLIBCXX version (the C++ runtime) the Linux binaries may need, such as 3.4.25. Checked as max-glibc is; either one starts the check.'
+        type: string
+        default: ''
       artifact:
         description: The name of the artifact the files are uploaded as. The tag job's `assets` input names the same.
         type: string
@@ -86,8 +98,13 @@ permissions: {}
 
 jobs:
   ship:
-    name: ship
-    runs-on: ${{ inputs.runner }}
+    name: ${{ matrix.name && format('ship ({0})', matrix.name) || 'ship' }}
+    # One job for each build environment; with none named, one job with the inputs above, as a build in one image always was.
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(inputs.environments || '[{"name":""}]') }}
+    runs-on: ${{ matrix.runner || inputs.runner }}
     timeout-minutes: 60
     permissions:
       contents: read        # the merge commit, and this workflow's own commit
@@ -101,15 +118,20 @@ jobs:
         shell: bash
         env:
           TAG_PREFIX: ${{ inputs.tag-prefix }}
-          CONFIG: ${{ inputs.goreleaser-config }}
+          CONFIG: ${{ matrix.goreleaser || inputs.goreleaser-config }}
           GORELEASER_VERSION: ${{ inputs.goreleaser-version }}
           MAKE_TARGET: ${{ inputs.make-target }}
           GO_VERSION_FILE: ${{ inputs.go-version-file }}
           ARTIFACT: ${{ inputs.artifact }}
-          BUILD_IMAGE: ${{ inputs.build-image }}
+          BUILD_IMAGE: ${{ matrix.image || inputs.build-image }}
           SIBLINGS: ${{ inputs.siblings }}
-          RUNNER: ${{ inputs.runner }}
-          PLATFORM: ${{ inputs.platform }}
+          RUNNER: ${{ matrix.runner || inputs.runner }}
+          PLATFORM: ${{ matrix.platform || inputs.platform }}
+          ENVIRONMENT: ${{ matrix.name }}
+          ENVIRONMENTS: ${{ inputs.environments }}
+          ONE_IMAGE: ${{ inputs.build-image }}${{ inputs.platform }}
+          MAX_GLIBC: ${{ inputs.max-glibc }}
+          MAX_GLIBCXX: ${{ inputs.max-glibcxx }}
         run: |
           fail() { echo "::error title=Go CLI ship::$1"; exit 2; }
           [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
@@ -122,11 +144,18 @@ jobs:
           [[ "$RUNNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail 'runner is the name of a runner, such as ubuntu-latest'
           [[ -z "$PLATFORM" || "$PLATFORM" =~ ^linux/(amd64|arm64)$ ]] || fail 'platform is linux/amd64 or linux/arm64'
           [[ -z "$BUILD_IMAGE" || "$BUILD_IMAGE" =~ ^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]] || fail 'build-image is a container image name, such as ghcr.io/example/builder:v1'
+          version_ok() { [[ -z "$1" || "$1" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; }
+          version_ok "$MAX_GLIBC" || fail 'max-glibc is a version such as 2.28'
+          version_ok "$MAX_GLIBCXX" || fail 'max-glibcxx is a version such as 3.4.25'
           IFS=',' read -ra listed <<< "$SIBLINGS"
           for item in "${listed[@]}"; do
             item="${item//[[:space:]]/}"
             [[ -z "$item" || "$item" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+(@[A-Za-z0-9._/-]+)?$ ]] || fail 'siblings are <owner>/<name> or <owner>/<name>@<ref>, comma-separated'
           done
+          if [ -n "$ENVIRONMENTS" ]; then
+            [[ "$ENVIRONMENT" =~ ^[a-z0-9][a-z0-9-]{0,29}$ ]] || fail 'each of environments has a name of lower-case letters, digits and hyphens, at most 30'
+            [ -z "$ONE_IMAGE" ] || fail 'environments names each build environment, so build-image and platform are left empty: give each environment its own image and platform'
+          fi
 
       # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
       # workflow, which is the commit of shipyard to run.
@@ -193,7 +222,7 @@ jobs:
           cache: false
 
       - name: Install goreleaser
-        if: ${{ steps.version.outputs.release == 'true' && inputs.build-image == '' }}
+        if: ${{ steps.version.outputs.release == 'true' && (matrix.image || inputs.build-image) == '' }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -282,10 +311,10 @@ jobs:
         working-directory: caller
         env:
           GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}
-          CONFIG: ${{ inputs.goreleaser-config }}
-          BUILD_IMAGE: ${{ inputs.build-image }}
+          CONFIG: ${{ matrix.goreleaser || inputs.goreleaser-config }}
+          BUILD_IMAGE: ${{ matrix.image || inputs.build-image }}
           SIBLINGS: ${{ inputs.siblings }}
-          PLATFORM: ${{ inputs.platform }}
+          PLATFORM: ${{ matrix.platform || inputs.platform }}
           GOMODCACHE: ${{ runner.temp }}/gomodcache
         run: |
           # In the build image, the repo and each sibling are mounted under /go/src, where its go.mod `replace` paths resolve.
@@ -305,10 +334,138 @@ jobs:
           }
           goreleaser_run release --clean --skip=publish,announce,validate --config "$CONFIG"
 
+      # Where the repo declares a limit, the binaries goreleaser just built are held to it before anything is collected, let alone
+      # published: the tag job needs this job to pass, so a failure here means no tag and no Release. Each Linux binary's glibc and
+      # GLIBCXX needs (readelf -V) are read against the limits, and each binary's Go version (go version -m) against the `toolchain`
+      # line of the Go version file. The step names each binary and its versions (docs/release-cli.md, "The Linux limit"). Each build
+      # environment checks its own binaries in its own job; one that built no Linux binary (a macOS build, which has no readelf) checks
+      # their Go version alone and says so in its `linux` file, and the merge job checks that another environment built one.
+      - name: Check the Linux binaries
+        if: ${{ steps.version.outputs.release == 'true' && (inputs.max-glibc != '' || inputs.max-glibcxx != '') }}
+        shell: bash
+        env:
+          MAX_GLIBC: ${{ inputs.max-glibc }}
+          MAX_GLIBCXX: ${{ inputs.max-glibcxx }}
+          GO_VERSION_FILE: ${{ inputs.go-version-file }}
+          ENVIRONMENT: ${{ matrix.name }}
+          BUILD_NAME: ${{ matrix.name || 'default' }}
+        run: |
+          code=0
+          node shipyard/bin/shipyard linux-binaries --repo caller --max-glibc "$MAX_GLIBC" --max-glibcxx "$MAX_GLIBCXX" --go-mod "$GO_VERSION_FILE" \
+            ${ENVIRONMENT:+--linux-optional} || code=$?
+          case "$code" in
+            0) linux=pass ;;
+            3) linux=none ;;
+            *) exit "$code" ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/build/$BUILD_NAME"
+          echo "$linux" > "$RUNNER_TEMP/build/$BUILD_NAME/linux"
+
+      # This environment's part of the release: `checksums.txt` and each file it lists that dist/ holds, flat, under the environment's
+      # own name, so one artifact or several download to the same place. The merge job below checks them; a line it cannot read is left
+      # for that check to name.
+      - name: Keep this build's files
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        env:
+          BUILD_NAME: ${{ matrix.name || 'default' }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/build/$BUILD_NAME/files"
+          dist=caller/dist
+          mkdir -p "$out"
+          [ -f "$dist/checksums.txt" ] || { echo "::error title=Go CLI ship::goreleaser made no checksums.txt in dist/"; exit 1; }
+          cp "$dist/checksums.txt" "$out/"
+          while IFS= read -r line || [ -n "$line" ]; do
+            if [[ "$line" =~ ^[0-9a-fA-F]{64}\ [\ *]([A-Za-z0-9._+@=~-]{1,255})$ ]] && [ -f "$dist/${BASH_REMATCH[1]}" ]; then
+              cp "$dist/${BASH_REMATCH[1]}" "$out/"
+            fi
+          done < "$dist/checksums.txt"
+
+      - name: Upload this build's files
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ format('{0}-build-{1}', inputs.artifact, matrix.name || 'default') }}
+          path: ${{ runner.temp }}/build
+          if-no-files-found: error
+          retention-days: 14
+
+  # The files of every build environment, as one release: each file once, and one checksums.txt that lists them all. It runs none of the
+  # repo's code and holds no permission.
+  merge:
+    name: merge
+    needs: ship
+    if: ${{ needs.ship.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      # Every build's artifact into one folder (merge-multiple): each holds <environment>/files, so the files of one build land in
+      # builds/<environment>/files just as several builds' do. Without it, a lone artifact would be unpacked straight into builds/.
+      - name: Download the builds' files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ format('{0}-build-*', inputs.artifact) }}
+          path: ${{ runner.temp }}/builds
+          merge-multiple: true
+
+      # Each build's files go into one dist/, and a file of the same name from two builds stops the release: each environment's
+      # goreleaser file builds only its own targets. One build's checksums.txt is kept as it is; several builds' lines are put in
+      # order of file name, as goreleaser writes them, so the file reads as one build's would. The same step, word for word, is in
+      # go-cli-results.yml, go-cli-ship.yml and go-cli-prerelease-build.yml (a test keeps it so).
+      - name: Merge the builds' files
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dist=caller/dist
+          mkdir -p "$dist"
+          parts=("$RUNNER_TEMP"/builds/*/files)
+          [ "${#parts[@]}" -gt 0 ] || { echo "::error title=Go CLI ship::no build environment uploaded its files"; exit 1; }
+          lines="$RUNNER_TEMP/checksums.lines"
+          : > "$lines"
+          for part in "${parts[@]}"; do
+            build="$(basename "$(dirname "$part")")"
+            [[ "$build" =~ ^[A-Za-z0-9._-]{1,120}$ ]] || { echo "::error title=Go CLI ship::a build's files are under a name that is not an environment's"; exit 1; }
+            [ -f "$part/checksums.txt" ] || { echo "::error title=Go CLI ship::the build $build made no checksums.txt"; exit 1; }
+            for file in "$part"/*; do
+              name="$(basename "$file")"
+              [ "$name" != checksums.txt ] || continue
+              [[ "$name" =~ ^[A-Za-z0-9._+@=~-]{1,255}$ ]] || { echo "::error title=Go CLI ship::the build $build holds a file with a name a Release cannot carry"; exit 1; }
+              if [ -e "$dist/$name" ]; then
+                echo "::error title=Go CLI ship::two build environments made $name (the second is $build): each environment's goreleaser file must build only its own targets"
+                exit 1
+              fi
+              cp "$file" "$dist/"
+            done
+            cat "$part/checksums.txt" >> "$lines"
+            [ -z "$(tail -c 1 "$part/checksums.txt")" ] || echo >> "$lines"
+          done
+          if [ "${#parts[@]}" -eq 1 ]; then
+            cp "${parts[0]}/checksums.txt" "$dist/checksums.txt"
+          else
+            # By file name, in byte order, as goreleaser sorts its own lines: `<hash>  <name>`, or `<hash> *<name>`.
+            { grep -v '^[[:space:]]*$' "$lines" || true; } | awk '{ n = $0; sub(/^[^ ]* [ *]/, "", n); print n "\t" $0 }' \
+              | LC_ALL=C sort -t "$(printf '\t')" -k1,1 | cut -f2- > "$dist/checksums.txt"
+          fi
+
+      # Each build environment held its own binaries to the limit; one that built no Linux binary said `none`. A limit that no
+      # environment had a Linux binary to hold to is a check that could not run, never a pass (docs/release-cli.md, "The Linux limit").
+      - name: Check a build held its Linux binaries to the limit
+        if: ${{ inputs.max-glibc != '' || inputs.max-glibcxx != '' }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          marks=("$RUNNER_TEMP"/builds/*/linux)
+          if [ "${#marks[@]}" -eq 0 ] || ! grep -qx pass "${marks[@]}"; then
+            echo "::error title=Go CLI ship::a Linux limit is declared, and no build environment built a Linux binary to hold it to"
+            exit 1
+          fi
+
       # The Release carries every file `checksums.txt` lists (archives, and the Linux packages nfpm makes), flat, and `checksums.txt`.
       # Each listed file must be in dist/ and match its checksum; a file in dist/ that is not listed is left out.
       - name: Collect the release files
-        if: ${{ steps.version.outputs.release == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -346,7 +503,6 @@ jobs:
           (cd "$out" && sha256sum --check --strict checksums.txt)
 
       - name: Upload the release files
-        if: ${{ steps.version.outputs.release == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact }}
