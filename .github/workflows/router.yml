@@ -76,7 +76,10 @@
 # `judge-run`; a Go CLI or Go library builds its candidate as before and counts the status as one more check). A head whose test
 # is still running gets neither a test nor a record. A repo that owns `cut` runs no test here (its own cut tests); one that owns
 # `record` is tested here too, and its own record reads the status. The starts of one repo's tests queue, one at a time, and
-# never cancel a running test.
+# never cancel a running test. A test run again ("Re-run failed jobs") ends with a result the status does not hold: the router's
+# record posts it again before it judges the head (record.yml), and for a repo whose record is its own, a `record` dispatch on a
+# head whose test is done does the same in the candidate-test job (`shipyard candidate-test --settle`), so one dispatch is enough
+# either way. The repo's own record reads the corrected status the next time it runs.
 #
 # The push. A repo that owns `ship` or `tag` runs neither here. A Go CLI's tag follows its ship job's pass (the ship job's result is
 # the tag's `ship-result`), and a Go library, whose tag is its publish, tags at the merge. The merge-back is a job of its own, after
@@ -580,18 +583,24 @@ jobs:
   # `commit` and `version`, waits up to 120 minutes and posts the result on the same commit. Then it starts the record of the
   # branch's open release PR (the action `record` on the default branch), unless the router records nothing for the repo
   # (`--no-record`: it owns `record`, and its own record reads the status). A failed or late test does not fail this job: the
-  # status holds the release. Three cases, one job:
+  # status holds the release. Four cases, one job:
   #   - after a cut that made a release branch: the branch and its head from this run's `release-pr` artifact (none after a
   #     carried range, which made no branch);
   #   - after a cut that prepared a release PR again: the PR's new head, from the `prepared-again` artifact;
-  #   - on a release PR's event or a `record` dispatch whose head has no test (the route job's `test` is `none`).
+  #   - on a release PR's event or a `record` dispatch whose head has no test (the route job's `test` is `none`);
+  #   - on a `record` dispatch for a repo the router records nothing for (it owns `record`), whose head's test is done: no test
+  #     starts. The job brings the status up to its run (`shipyard candidate-test --settle`), as record.yml does before a record
+  #     it makes: a repo that owns `record` through its `own` list runs no record.yml, so a test run again would hold its release for
+  #     good. A repo whose own workflow calls record.yml settles there too; the second settle posts nothing, so both do no harm.
+  #     Only a `record` dispatch settles: any other action that names a PR whose test is done starts a test or does nothing here.
   # After the first case's test, the job reads the branch's tip. The fleet's hook opens the release PR from the `release-pr` artifact
   # only when the branch's tip is the artifact's `sha`, and the test may push production-plan commits above the commit the cut made
   # (lib/candidate-test.js). When every commit above the cut's is one, the job uploads `release-pr` again (`overwrite: true`) with
   # `sha` set to the tip and `branch`, `title` and `body.md` as the cut wrote them; any other commit leaves the artifact as it is and
   # the job warns, naming the commit, so the hook refuses a branch with code no test saw. The other two cases change nothing about it.
   # One group per repo, never cancelling: the route job's read and this job's `pending` are a read then a write, so two runs could
-  # both find no test; queued here, the second finds the first's status and starts nothing. The cut case's branch is known only
+  # both find no test; queued here, the second finds the first's status and starts nothing. A settle queues in it too, so it can
+  # wait up to 150 minutes behind a test another head started. The cut case's branch is known only
   # inside the job, so the group is the repo's, as the cut's is.
   test-candidate:
     name: candidate-test
@@ -608,7 +617,12 @@ jobs:
       && needs.cut.outputs.carried != 'true'
       && (needs.cut.outputs.prepared-again-pr == '' || needs.cut.outputs.prepared-again == 'applied'))
       || ((github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
-      && needs.route.outputs.test == 'none'))
+      && needs.route.outputs.test == 'none')
+      || (github.event_name == 'workflow_dispatch'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && github.event.inputs.action == 'record'
+      && needs.route.outputs.test == 'done'
+      && needs.route.outputs.test-no-record == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 150   # the test's 120 minutes, up to 10 for its run to show up, and the rest of the job
     concurrency:
@@ -659,6 +673,7 @@ jobs:
 
       - name: Start the candidate test and wait for it
         id: test
+        if: github.event.inputs.action != 'record' || needs.route.outputs.test != 'done'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -708,6 +723,34 @@ jobs:
             else
               echo "::warning title=Release PR::could not read the tip of $branch after the candidate test, so the release-pr artifact stays at the cut's commit: the line above says why"
             fi
+          fi
+
+      # A repo that owns `record` through its `own` list is never recorded by record.yml, which is where a test run again ("Re-run failed jobs")
+      # has its status brought up to the run's latest attempt (a repo whose own workflow calls record.yml settles there too, and the second
+      # settle posts nothing). This dispatch is its way: the head's test is done, so none starts, and the status is
+      # posted again from the run when the run is on its second attempt or later, has ended, and ended with a result the status does
+      # not say (lib/candidate-test.js settleTest). Anything else is left as it is. The repo's own record reads the status the next
+      # time it runs: a status posted with this token starts no workflow, so it is run again by the repo. A status that cannot be read or posted fails the job, so the person who dispatched it sees that nothing changed.
+      - name: Bring the candidate test's status up to its run
+        if: github.event.inputs.action == 'record' && needs.route.outputs.test == 'done'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          HEAD: ${{ needs.route.outputs.head }}
+          HEAD_REF: ${{ needs.route.outputs.head-ref }}
+        run: |
+          fail() { echo "::error title=Candidate test::$1"; exit 2; }
+          [[ "$HEAD_REF" =~ ^release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "${HEAD_REF:0:80} is not a release branch (release/X.Y.Z), so the candidate test's status was not brought up to its run"
+          [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] || fail "the head of $HEAD_REF is not a commit, so the candidate test's status was not brought up to its run"
+          node shipyard/bin/shipyard candidate-test --settle --default-branch "$DEFAULT" --branch "$HEAD_REF" --sha "$HEAD" --out "$RUNNER_TEMP/candidate-settle" \
+            || fail "the candidate test's status of $HEAD_REF at ${HEAD:0:7} could not be brought up to its run: the line above says why"
+          cat "$RUNNER_TEMP/candidate-settle"
+          # The status is posted with this job's token, which starts no workflow: the repo's own record has to be run again to read it.
+          if [[ "$(sed -n 's/^settled=//p' "$RUNNER_TEMP/candidate-settle")" == true ]]; then
+            echo "::notice title=Candidate test::the status of $HEAD_REF at ${HEAD:0:7} is brought up to its run. It starts no workflow: run the repo's own record again to read it."
           fi
 
       # The four files the hook reads, as the cut wrote them, with `sha` the branch's tip after the test. The artifact's name, files

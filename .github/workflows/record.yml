@@ -185,7 +185,7 @@ jobs:
       pull-requests: write   # write the record into the PR body
       issues: read           # who wrote and armed each change's issue
       checks: read           # the candidate's check runs
-      statuses: write        # read its commit statuses, post the dispatched runs' results as statuses on the PR's head, and set `shipyard/release`
+      statuses: write        # read its commit statuses, post the dispatched runs' results as statuses on the PR's head, bring `shipyard/candidate-test` up to its re-run (`candidate-test --settle`), and set `shipyard/release`
       actions: write         # download the results artifact; run the required-check workflows; read the event of each check run's workflow run
       id-token: write        # learn which commit of this workflow is running (job_workflow_sha)
     env:
@@ -301,6 +301,35 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+
+      # A candidate test run again by hand ("Re-run failed jobs") ends with a result its `shipyard/candidate-test` status does not hold:
+      # the router posted the status when the first attempt ended, and nothing posts it again. A record first brings the head's status
+      # up to its run's latest attempt (`shipyard candidate-test --settle`), so the record and the checks it reads below see a status
+      # that is true: a Go CLI or library's record counts that status as one more check, and a service's judges its run. A head with no
+      # such status is left as it is. A release prepared again is tested again, so the old status is never settled for it. Only the
+      # run the head's own status links is read, and only when it is a `workflow_dispatch` run of the repo's test-candidate.yml on the
+      # default branch (lib/candidate-test.js). A status that cannot be read or posted is a warning: the record then goes on with the
+      # status as it is. A stale `failure` then holds the release with the status named, and a stale `success` is no hold on a Go CLI
+      # or library, whose record counts the status as a pass (a service's record judges the run itself, so it holds). A repo that owns
+      # `record` through its `own` list runs no record.yml, and the router's candidate-test job settles for it on a `record` dispatch
+      # (router.yml); a repo whose own workflow calls this file settles here, and that job settles too, which posts nothing the
+      # second time.
+      - name: Bring the candidate test's status up to its run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: |
+          warn() { echo "::warning title=Record::$1"; }
+          # A release prepared again is tested again: the old head's status is not this head's.
+          if [[ "$PREPARED_AGAIN" == true ]]; then exit 0; fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha) || { warn "could not read the head of #$PR, so the candidate test's status was not brought up to its run"; exit 0; }
+          default=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch) || { warn "could not read the default branch, so the candidate test's status was not brought up to its run"; exit 0; }
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { warn "the head of #$PR is not a commit, so the candidate test's status was not brought up to its run"; exit 0; }
+          node shipyard/bin/shipyard candidate-test --settle --default-branch "$default" --branch "$BRANCH" --sha "$head" --out "$RUNNER_TEMP/candidate-settle" \
+            || warn "the candidate test's status could not be brought up to its run: the line above says why"
 
       # A release prepared again reads the results of the release run the old page named, as a review does: an artifact that has
       # expired downloads nothing, and the record then writes HOLD and says why, so a failed download is a warning. The cut's
