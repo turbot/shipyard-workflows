@@ -13,6 +13,8 @@
 #                  `<site name> preview`, waits for the site's build of that push, and sets the deployment
 #                  to success with the preview's address, so the PR shows "deployed to <site name> preview"
 #                  with a "View deployment" button. A PR from a fork is skipped: its pushes start no build.
+#                  A PR whose head branch is `main` (a merge-back) is skipped too: `start` builds no preview for `main`, so
+#                  there is none to wait for.
 #   workflow_dispatch  on a branch other than main, both jobs run, for the run's own branch and commit. A
 #                  `release/<version>` branch the cut made with the job's own token starts no workflow, for
 #                  what that token does starts none, so the candidate gets no push or pull_request run. One
@@ -149,7 +151,7 @@ jobs:
 
   link:
     name: link
-    if: ${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action) && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'main') }}
+    if: ${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action) && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref != 'main') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:

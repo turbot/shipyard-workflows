@@ -1,0 +1,315 @@
+# The ship of an npm package: at the merge of a release PR, the `build` job builds the package again from the merge commit, with the
+# release PR's version written into package.json in its own workspace, proves its files are the ones the record approved (the build
+# digest the record wrote on the release PR), and uploads the one `.tgz` as the artifact the tag job attaches to the GitHub Release
+# (tag.yml, input `assets`). The `publish` job then publishes that `.tgz` to npm, with provenance, by npm trusted publishing.
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to
+# .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
+# `v<major>` (`v0`), the tag each release moves to its own commit.
+#
+# The router runs it as the `ship` job of a push to main or main-<x.y> for a repo of kind npm-package, then the tag job. The repo's
+# own part is its package.json: its name, its `repository` (npm's provenance checks it names this repo) and its `build` script.
+#
+# The `build` job runs the repo's code (its install scripts, build and pack) with a read-only token, no environment, no key and no
+# OIDC token (`find`, which runs none of the repo's code, is the job that learns which commit of this workflow runs). The
+# `publish` job runs only Shipyard's code and npm, in the `release` environment: it checks out none of the repo's files, and npm
+# publishes the tarball with its scripts off. No npm token exists. npm's trusted publisher for the package names the repo, the
+# workflow `shipyard-release.yml` (the repo's fixed caller: npm checks the top of a `workflow_call` chain) and the environment
+# `release`, so only a job in `release`, here `publish`, can publish; `build` holds no token npm accepts.
+#
+# A publish runs safely again: a version npm already holds with the same files is done and publishes nothing, so a re-run of the
+# ship (all of it, or `publish` alone) passes and the tag job follows. One npm holds with other files fails, and nothing is tagged.
+#
+# The job reads the version from the release PR that merged as this commit (`shipyard release-version`): never from a tag, which is
+# made last, nor from the repo's package.json. A push that is no release builds nothing, uploads nothing and publishes nothing.
+# Nothing a caller passes is put into a shell line: each input reaches a step as an environment variable and is checked there.
+
+name: npm package ship
+
+on:
+  workflow_call:
+    inputs:
+      automation-logins:
+        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps and the Actions bot) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
+        type: string
+        required: false
+        default: ''
+      automation-ids:
+        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. Given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
+        type: string
+        required: false
+        default: ''
+      tag-prefix:
+        description: The prefix of the repo's release tags.
+        type: string
+        default: v
+      artifact:
+        description: The name of the artifact the packed package is uploaded as. The tag job's `assets` input names the same.
+        type: string
+        default: release-assets
+    outputs:
+      release:
+        description: true when the push is the merge of a release PR and its package was built, false when the push is no release.
+        value: ${{ jobs.build.outputs.release }}
+      tag:
+        description: The release's tag, when release is true.
+        value: ${{ jobs.build.outputs.tag }}
+      version:
+        description: The release's version, when release is true.
+        value: ${{ jobs.build.outputs.version }}
+
+permissions: {}
+
+jobs:
+  # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable workflow, which is the commit of shipyard to
+  # run. Only this job and `publish` hold `id-token: write`, and neither runs the repo's code: a dependency's install script in
+  # `build` that could ask for a token would get one npm's trusted publisher accepts, with nothing but the `release` environment
+  # to stop it.
+  find:
+    name: find
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
+    outputs:
+      sha: ${{ steps.self.outputs.sha }}
+    steps:
+      - name: Check the inputs
+        shell: bash
+        env:
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          ARTIFACT: ${{ inputs.artifact }}
+        run: |
+          fail() { echo "::error title=npm package ship::$1"; exit 2; }
+          [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
+          [[ "$ARTIFACT" =~ ^[A-Za-z0-9._-]{1,80}$ ]] || fail 'artifact is a name of letters, digits, dot, underscore and hyphen'
+
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/npm-package-ship.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows npm-package-ship.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=npm package ship::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+  build:
+    name: build
+    needs: find
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read        # the merge commit, and this workflow's own commit
+      pull-requests: read   # the release PR the merge commit belongs to
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.version.outputs.digest }}
+    steps:
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ needs.find.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # The version is the release PR's, found from the merge commit, with the build digest its record wrote. A push that is no
+      # release says so, and the steps below skip.
+      - name: Find the version
+        id: version
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
+          AUTOMATION_IDS: ${{ inputs.automation-ids }}
+        run: node shipyard/bin/shipyard release-version --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS"
+
+      # Before any of the repo's code runs: npm refuses a prerelease or build suffix with no dist-tag, and the release flow makes
+      # none, so a version with one stops here. The build must match the record's, so a release PR with no recorded build stops too.
+      - name: Check the version and the approved build
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DIGEST: ${{ steps.version.outputs.digest }}
+        run: |
+          fail() { echo "::error title=npm package ship::$1. Nothing was built or published"; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail 'the release version is not three plain numbers such as 1.2.3: npm would refuse a prerelease or build suffix with no dist-tag, and the release flow makes none'
+          [ -n "$DIGEST" ] || fail 'the release PR carries no recorded build: its audit record holds no build digest to check this build against'
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'the build digest the release PR records is not sha256: and 64 hex digits'
+
+      # The merge commit of the release PR, with no credentials left in the checkout: the repo's own code runs from here on.
+      - name: Check out the repo at the merge
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          persist-credentials: false
+
+      # The same Node and npm as the candidate, so the two builds are alike. No package cache: a release build reads none.
+      - name: Set up Node
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install npm 11.21.3
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        run: |
+          npm install -g npm@11.21.3 --no-audit --no-fund
+          node_version="$(node --version)"
+          IFS=. read -r major minor _ <<< "${node_version#v}"
+          if (( major < 22 || (major == 22 && minor < 14) )); then
+            echo "::error title=npm package ship::Node is $node_version, and the release needs Node 22.14.0 or later"; exit 1
+          fi
+          npm_version="$(npm --version)"
+          [ "$npm_version" = 11.21.3 ] || { echo "::error title=npm package ship::npm is $npm_version, and the release needs npm 11.21.3"; exit 1; }
+
+      # Each step of the build fails the job: nothing here fails open.
+      - name: Install the dependencies
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: caller
+        run: npm ci
+
+      # Written in this workspace only, as the candidate wrote it: nothing commits it.
+      - name: Set the version
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: caller
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version --ignore-scripts
+
+      - name: Build the package
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: caller
+        run: npm run build --if-present
+
+      - name: Pack the package
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: caller
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
+          shopt -s nullglob
+          packed=("$RUNNER_TEMP"/pack/*.tgz)
+          [ "${#packed[@]}" -eq 1 ] || { echo "::error title=npm package ship::npm pack made ${#packed[@]} .tgz files, and the release takes exactly one"; exit 1; }
+
+      # The build is the one the record approved only when its files have the digest the record wrote on the release PR. A build
+      # that is not reproducible (a timestamp in its output) fails here, and nothing is published or tagged. This check is a
+      # courtesy that fails early: the digest comes from the release PR's body, which a writer can edit, and the repo's code in
+      # this job could rewrite `shipyard/`. The gate that holds is `npm-publish`'s own digest check in the `publish` job, which runs
+      # none of the repo's code and takes the digest from this job's `Find the version` output, set before any of the repo's code ran.
+      - name: Check the files are the approved ones
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        env:
+          DIGEST: ${{ steps.version.outputs.digest }}
+        run: |
+          [ -n "$DIGEST" ] || { echo "::error title=npm package ship::the release PR carries no recorded build. Nothing was published"; exit 1; }
+          packed=("$RUNNER_TEMP"/pack/*.tgz)
+          node shipyard/bin/shipyard npm-files --tarball "${packed[0]}" --expect "$DIGEST"
+
+      - name: Upload the package
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/pack/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  # Only Shipyard's code and npm run here: the tarball is `build`'s, and npm publishes it with its scripts off. This is the one job
+  # whose OIDC token npm's trusted publisher accepts, because it alone is in the `release` environment.
+  publish:
+    name: publish
+    needs: [find, build]
+    if: ${{ needs.build.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read        # this workflow's own commit
+      id-token: write       # npm's trusted publishing and provenance
+    steps:
+      - name: Check the branch
+        shell: bash
+        run: |
+          if ! [[ "$GITHUB_REF" =~ ^refs/heads/main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            echo "::error title=npm package ship::a package is published only from main or main-<x.y>, and this run is on another ref. Nothing was published"
+            exit 1
+          fi
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ needs.find.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # No `registry-url`: it writes an .npmrc token line, and trusted publishing uses none.
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install npm 11.21.3
+        shell: bash
+        run: |
+          npm install -g npm@11.21.3 --no-audit --no-fund
+          node_version="$(node --version)"
+          IFS=. read -r major minor _ <<< "${node_version#v}"
+          if (( major < 22 || (major == 22 && minor < 14) )); then
+            echo "::error title=npm package ship::Node is $node_version, and the release needs Node 22.14.0 or later"; exit 1
+          fi
+          npm_version="$(npm --version)"
+          [ "$npm_version" = 11.21.3 ] || { echo "::error title=npm package ship::npm is $npm_version, and the release needs npm 11.21.3"; exit 1; }
+
+      # The package `build` made and checked, from this run.
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/assets
+
+      # `npm-publish` checks the files against the approved digest again, asks npm what it holds, and publishes only a version it does
+      # not: one it holds with the same files is done, one with other files fails. This check is the gate that holds: it runs in a job
+      # with none of the repo's code, on the digest `build` read before any of the repo's code ran.
+      - name: Publish to npm
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          shopt -s nullglob
+          packed=("$RUNNER_TEMP"/assets/*.tgz)
+          [ "${#packed[@]}" -eq 1 ] || { echo "::error title=npm package ship::the artifact holds ${#packed[@]} .tgz files, and the publish takes exactly one. Nothing was published"; exit 1; }
+          node shipyard/bin/shipyard npm-publish --tarball "${packed[0]}" --version "$VERSION" --digest "$DIGEST"

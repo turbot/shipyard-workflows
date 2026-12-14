@@ -16,7 +16,8 @@
 # run twice, and checks nothing out of the repo. The tag and the results come in as inputs, through `env:`, and are untrusted: the
 # command checks the tag as the announcement does and reads each result from its run on GitHub (`actions: read`), refusing, with
 # nothing posted, what GitHub does not back. A missing or bad `SHIPYARD_APPROVERS` on a failure posts the reply with no tags and
-# fails this run, naming the variable. It never decides whether the release is live: that is not changed by a check that comes after it.
+# fails this run, naming the variable. It never decides whether the release is live: for a repo that sets `announceAfterShip` it says
+# whether it is, which `shipyard announce` and `shipyard changelog-page` read from the same run on GitHub (lib/live-hold.js).
 
 name: Report the test-shipped.yml result
 
@@ -36,6 +37,10 @@ on:
         type: string
         required: false
         default: '30'
+    outputs:
+      proved-now:
+        description: '`true` when this report proves a release of a repo that sets announceAfterShip and no earlier report on the release PR proved it, or when this very report is already on the PR and is run again (so a post whose Slack reply failed still gets its announcement); a second, different report of a release already proved leaves it empty. The router then starts the announcement that was held (its late-announce job), which is safe to start again because each output reads what an earlier run did before it writes.'
+        value: ${{ jobs.report.outputs.proved-now }}
     secrets:
       SHIPYARD_SLACK_BOT_TOKEN:
         description: The Slack app's bot token, passed by name as the secret of the same name (docs/release-ask.md). Its value is the org secret of that name, visible to the selected repos, and only the report step reads it. A secret the caller does not pass is empty here.
@@ -48,9 +53,13 @@ jobs:
     name: report
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # One report at a time per repo, so a run again of the dispatch waits for the first and then finds its comment.
+    outputs:
+      proved-now: ${{ steps.report.outputs.proved-now }}
+    # One report at a time per repo and tag, so a run again of the dispatch waits for the first and then finds its comment. Per tag:
+    # GitHub keeps one pending run per group and cancels the older, so with one group per repo the reports of three releases that
+    # overlap would lose the middle one, and that release, with `announceAfterShip`, would never be announced.
     concurrency:
-      group: shipyard-after-ship-report-${{ github.repository }}
+      group: shipyard-after-ship-report-${{ github.repository }}-${{ inputs.tag }}
       cancel-in-progress: false
     # The caller's: SHIPYARD_APPROVERS, on the default branch only (docs/release-ask.md). The token is an org secret.
     environment: slack
@@ -116,6 +125,7 @@ jobs:
 
       # One pass. The Slack token and the approver list are in this step's environment and no other's.
       - name: Report
+        id: report
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}

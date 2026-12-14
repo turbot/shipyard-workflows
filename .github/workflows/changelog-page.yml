@@ -36,6 +36,11 @@ on:
         description: 'Where a page may go, comma-separated <owner>/<name>:<folder>/ entries, such as example-org/example-site:content/changelog/. A page for another repo, or outside the folder, is refused, whatever .github/release.json says.'
         type: string
         required: true
+      announce-after-ship:
+        description: 'The router''s page-proved job passes true: its route read announceAfterShip at the release''s commit, so the page is held until the after-ship report says test-shipped.yml passed for the release, whatever the config read here comes to (docs/release-announce.md, "Live once proved"). Leave it false: a repo that sets the key is held anyway when its config can be read.'
+        type: boolean
+        required: false
+        default: false
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: The release App's key, passed by name as the secret of the same name (docs/release-tag.md). Its value comes from the caller's release environment.
@@ -131,7 +136,11 @@ jobs:
           AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
           AUTOMATION_IDS: ${{ inputs.automation-ids }}
           PAGE_TARGETS: ${{ inputs.page-targets }}
-        run: node shipyard/bin/shipyard changelog-page --resolve --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --page-targets "$PAGE_TARGETS"
+          AFTER_SHIP: ${{ inputs.announce-after-ship }}
+        run: |
+          more=()
+          if [[ "$AFTER_SHIP" == "true" ]]; then more+=(--announce-after-ship); fi
+          node shipyard/bin/shipyard changelog-page --resolve --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --page-targets "$PAGE_TARGETS" "${more[@]}"
 
       # For the site repo only, with only the permissions the page's write uses. The action revokes it when the job ends.
       - name: Make the release App's token
@@ -158,4 +167,8 @@ jobs:
           AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
           AUTOMATION_IDS: ${{ inputs.automation-ids }}
           PAGE_TARGETS: ${{ inputs.page-targets }}
-        run: node shipyard/bin/shipyard changelog-page --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --page-targets "$PAGE_TARGETS"
+          AFTER_SHIP: ${{ inputs.announce-after-ship }}
+        run: |
+          more=()
+          if [[ "$AFTER_SHIP" == "true" ]]; then more+=(--announce-after-ship); fi
+          node shipyard/bin/shipyard changelog-page --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --page-targets "$PAGE_TARGETS" "${more[@]}"

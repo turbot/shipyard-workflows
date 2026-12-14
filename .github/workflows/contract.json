@@ -251,6 +251,38 @@
         }
       }
     },
+    "npm-package-candidate.yml": {
+      "inputs": [
+        "ref",
+        "version"
+      ],
+      "secrets": [],
+      "jobs": {
+        "find": {
+          "id-token": "write"
+        },
+        "results": {
+          "contents": "read"
+        }
+      }
+    },
+    "npm-package-ship.yml": {
+      "inputs": [],
+      "secrets": [],
+      "jobs": {
+        "build": {
+          "contents": "read",
+          "pull-requests": "read"
+        },
+        "find": {
+          "id-token": "write"
+        },
+        "publish": {
+          "contents": "read",
+          "id-token": "write"
+        }
+      }
+    },
     "open-release-pr.yml": {
       "inputs": [],
       "secrets": [],
@@ -479,6 +511,12 @@
           "issues": "write",
           "pull-requests": "write"
         },
+        "announce-proved": {
+          "contents": "read",
+          "id-token": "write",
+          "issues": "write",
+          "pull-requests": "write"
+        },
         "ask": {
           "contents": "read",
           "id-token": "write",
@@ -500,6 +538,10 @@
           "id-token": "write"
         },
         "candidate-go-library": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "candidate-npm-package": {
           "contents": "read",
           "id-token": "write"
         },
@@ -544,12 +586,24 @@
           "id-token": "write",
           "pull-requests": "read"
         },
+        "late-announce": {
+          "actions": "write",
+          "contents": "read",
+          "id-token": "write",
+          "issues": "read",
+          "pull-requests": "read"
+        },
         "merge-back": {
           "contents": "read",
           "id-token": "write",
           "pull-requests": "read"
         },
         "page": {
+          "contents": "read",
+          "id-token": "write",
+          "pull-requests": "read"
+        },
+        "page-proved": {
           "contents": "read",
           "id-token": "write",
           "pull-requests": "read"
@@ -624,6 +678,11 @@
           "actions": "write",
           "contents": "read",
           "id-token": "write"
+        },
+        "ship-npm-package": {
+          "contents": "read",
+          "id-token": "write",
+          "pull-requests": "read"
         },
         "shipped": {
           "actions": "write",

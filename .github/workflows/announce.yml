@@ -41,6 +41,11 @@ on:
         description: The channel the #releases line is posted in.
         type: string
         default: '#releases'
+      announce-after-ship:
+        description: 'The router''s announce-proved job passes true: its route read announceAfterShip at the release''s commit, so each output is held until the after-ship report says test-shipped.yml passed for the release, whatever the config read here comes to (docs/release-announce.md, "Live once proved"). Leave it false: a repo that sets the key is held anyway when its config can be read.'
+        type: boolean
+        required: false
+        default: false
     secrets:
       slack-token:
         description: The release bot's Slack token (chat:write), for the #releases line of every release with release notes. Only the post step sees it.
@@ -74,6 +79,7 @@ jobs:
       AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
       AUTOMATION_IDS: ${{ inputs.automation-ids }}
       SLACK_CHANNEL: ${{ inputs.slack-channel }}
+      AFTER_SHIP: ${{ inputs.announce-after-ship }}
     steps:
       - name: Find this workflow's commit
         # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
@@ -120,10 +126,14 @@ jobs:
         env:
           SLACK_TOKEN: ${{ secrets.slack-token }}
         run: |
-          node shipyard/bin/shipyard announce --output post --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --slack-channel "$SLACK_CHANNEL"
+          more=()
+          if [[ "$AFTER_SHIP" == "true" ]]; then more+=(--announce-after-ship); fi
+          node shipyard/bin/shipyard announce --output post --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --slack-channel "$SLACK_CHANNEL" "${more[@]}"
 
       - name: Comment Live in on the closed issues
         if: ${{ !cancelled() && steps.shipyard.outcome == 'success' }}
         shell: bash
         run: |
-          node shipyard/bin/shipyard announce --output comments --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS"
+          more=()
+          if [[ "$AFTER_SHIP" == "true" ]]; then more+=(--announce-after-ship); fi
+          node shipyard/bin/shipyard announce --output comments --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" "${more[@]}"

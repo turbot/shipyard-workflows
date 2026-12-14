@@ -37,6 +37,8 @@ const STEPS = {
   'open-release-pr': () => require('../lib/open-release-pr-command'),
   'cli-results': () => require('../lib/cli-results-command'),
   'linux-binaries': () => require('../lib/linux-binaries-command'),
+  'npm-files': () => require('../lib/npm-files-command'),
+  'npm-publish': () => require('../lib/npm-publish-command'),
   'config-check': () => require('../lib/config-command'),
   route: () => require('../lib/route-command'),
   'ci-workflows': () => require('../lib/ci-workflows-command'),
@@ -48,6 +50,7 @@ const STEPS = {
   'release-branch': () => require('../lib/release-branch-command'),
   'after-ship': () => require('../lib/after-ship-command'),
   'after-ship-report': () => require('../lib/after-ship-report-command'),
+  'late-announce': () => require('../lib/late-announce-command'),
   'ship-hook': () => require('../lib/ship-hook-command'),
   'ship-version': () => require('../lib/ship-version-command'),
 };

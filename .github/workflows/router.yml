@@ -32,7 +32,8 @@
 #                                       here after it and re-judges `shipyard/release`; a record that succeeded started it, and it does not
 #   dispatch `gate`                     the release gate (release-gate.yml), on `main`
 #   dispatch `ask`                      the Slack ask (ask.yml), on the default branch
-#   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml), then tag (tag.yml), then the merge-back
+#   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml; an npm package's, npm-package-ship.yml), then
+#                                       tag (tag.yml), then the merge-back
 #                                       (merge-back.yml), a go-cli's Homebrew formula (homebrew.yml), the changelog page, the
 #                                       announcement (announce.yml) and the repo's `test-shipped.yml`
 #   dispatch `shipped`                  the tag (tag.yml) for a `/shipped` comment, on the release PR's base branch, then the announcement
@@ -128,7 +129,8 @@
 # Each job asks only for what the workflow it calls needs; the workflow-level grant is none, so a job that named none would get
 # none. The secrets come by name, never `secrets: inherit`, and a secret a repo lacks arrives empty; each job passes on only the
 # one its workflow reads. Each job that enters an environment (the ask and the after-ship report, `slack`; the gate, the tag, the merge-back, a
-# prerelease, a `/prepare-again` request, the release check and the placing of a release branch, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
+# prerelease, a `/prepare-again` request, the release check, the placing of a release branch and an npm package's ship, whose publish job
+# is in it, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
 # started by the record's own token (`github-actions[bot]`), the fleet's Apps or a person, never another bot. The bots are named
 # by user ID (`github.actor_id`; `ACTOR_IDS` in lib/openers.js holds the IDs), so a renamed App needs no change here and an
 # account that takes an old login is not trusted. A run that is run again is run again by the account that started it or by a
@@ -186,6 +188,7 @@ jobs:
       head: ${{ steps.route.outputs.head }}
       base: ${{ steps.route.outputs.base }}
       head-ref: ${{ steps.route.outputs.head-ref }}
+      candidate-version: ${{ steps.route.outputs.candidate-version }}
       test: ${{ steps.route.outputs.test }}
       test-run: ${{ steps.route.outputs.test-run }}
       test-no-record: ${{ steps.route.outputs.test-no-record }}
@@ -205,6 +208,7 @@ jobs:
       gate-workflow: ${{ steps.route.outputs.gate-workflow }}
       read-team: ${{ steps.route.outputs.read-team }}
       tag-signal: ${{ steps.route.outputs.tag-signal }}
+      ship-kind: ${{ steps.route.outputs.ship-kind }}
       tag-from-shipped: ${{ steps.route.outputs.tag-from-shipped }}
       build-image: ${{ steps.route.outputs.build-image }}
       runner: ${{ steps.route.outputs.runner }}
@@ -218,6 +222,7 @@ jobs:
       after-ship: ${{ steps.route.outputs.after-ship }}
       after-ship-wait: ${{ steps.route.outputs.after-ship-wait }}
       after-ship-timeout: ${{ steps.route.outputs.after-ship-timeout }}
+      announce-held: ${{ steps.route.outputs.announce-held }}
       after-ship-tag: ${{ steps.route.outputs.after-ship-tag }}
       after-ship-results: ${{ steps.route.outputs.after-ship-results }}
       homebrew-tap: ${{ steps.route.outputs.homebrew-tap }}
@@ -419,6 +424,16 @@ jobs:
               || fail "could not read the PR test workflows of the release PR's head, so no flow runs: the line above says why"
             [[ "$ci_workflows" =~ ^[A-Za-z0-9._,-]*$ ]] || fail "the PR test workflows of the release PR's head could not be read, so no flow runs"
             echo "ci-workflows=$ci_workflows" >> "$GITHUB_OUTPUT"
+          fi
+          # An npm package's candidate is built at the release's version, which the release PR's branch names (release/<X.Y.Z>), on a
+          # release PR's event or a `record` dispatch (never a review: it builds no candidate). `head-ref` is written only for a repo's
+          # own candidate test, below, so this is an output of its own. A branch that names no plain X.Y.Z fails the job, so no flow runs.
+          if [[ "$(cat "$RUNNER_TEMP/route.json.candidate")" == npm-package && -n "$head" && "$EVENT" != pull_request_review \
+            && "$head_ref" =~ ^release/ && "$head_repo" == "$GITHUB_REPOSITORY" ]]; then
+            version="${head_ref#release/}"
+            [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+              || fail "the release PR's branch $head_ref names no release version X.Y.Z, so no flow runs"
+            echo "candidate-version=$version" >> "$GITHUB_OUTPUT"
           fi
           # A repo with its own candidate test, on a release PR's event or a `record` dispatch (never a review: it reads the run its page
           # names): the head's test (lib/candidate-test.js), read from its shipyard/candidate-test status, or that status below the
@@ -769,8 +784,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The candidate's results, which the record reads from this run: a Go CLI's build and tests, or a Go library's tests and the
-  # build of its main consumer. A review builds nothing: its record reads the run the page already names. Nor does a run that
+  # The candidate's results, which the record reads from this run: a Go CLI's build and tests, a Go library's tests and the
+  # build of its main consumer, or an npm package's tests and its packed package, built at the release's version. A review builds nothing: its record reads the run the page already names. Nor does a run that
   # starts the repo's own candidate test, or finds it still running: it runs no record, and the test's end starts the one that does.
   # Nor does a `recheck`: its record reads the run the page names, as a review's does.
   candidate-go-cli:
@@ -821,6 +836,27 @@ jobs:
     with:
       ref: ${{ needs.route.outputs.head }}
       consumer: ${{ needs.route.outputs.consumer }}
+
+  candidate-npm-package:
+    name: candidate
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'record')
+      && needs.route.outputs.candidate == 'npm-package'
+      && (needs.route.outputs.test == '' || needs.route.outputs.test == 'done')
+      && github.event.inputs.action != 'recheck'
+      && (github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request'
+      && startsWith(github.event.pull_request.head.ref, 'release/')
+      && github.event.pull_request.head.repo.full_name == github.repository))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/npm-package-candidate.yml
+    with:
+      ref: ${{ needs.route.outputs.head }}
+      # The version the release PR's branch names, which the route step read (`candidate-version`).
+      version: ${{ needs.route.outputs.candidate-version }}
 
   # The release check of a PR into a release branch, on its own event or a review of it. Such a run cannot enter the `release`
   # environment, so it cannot read the approver team, and it reads no `/level`: it starts the router's `check` action on the PR's base
@@ -942,7 +978,7 @@ jobs:
 
   record:
     name: record
-    needs: [route, candidate-go-cli, candidate-go-library, check-start]
+    needs: [route, candidate-go-cli, candidate-go-library, candidate-npm-package, check-start]
     # After the candidate, or alone on a review (the candidate is skipped then, and a skipped job would skip this one without
     # `!cancelled()`). A candidate that failed to run stops the record, and a repo Shipyard has no candidate build for runs no
     # record (the route job's warning says why: `record-note`). After the start of the check too: the record waits for that run's
@@ -970,6 +1006,7 @@ jobs:
       || ((needs.route.outputs.test == '' || needs.route.outputs.test == 'done')
       && (needs.candidate-go-cli.result == 'success'
       || needs.candidate-go-library.result == 'success'
+      || needs.candidate-npm-package.result == 'success'
       || (needs.route.outputs.candidate == 'test' && needs.route.outputs.test == 'done' && needs.route.outputs.test-run != ''))))
     permissions:
       contents: write        # mark the release PR ready for review, or back to a draft; the record commits nothing
@@ -1246,12 +1283,14 @@ jobs:
 
   # A Go CLI's build at the merge: goreleaser with the version from the release PR, publishing nothing; the tag job attaches the
   # files. Runs the repo's make target and goreleaser file, with a read-only token and no key, in the build image, on the runner
-  # and platform, with the sibling repos its `build` settings name (a cgo build's cross-compiling environment).
+  # and platform, with the sibling repos its `build` settings name (a cgo build's cross-compiling environment). Only a Go CLI's
+  # push runs it (the route job's `ship-kind`); an npm package's ship is the job below.
   ship:
     name: ship
     needs: route
     if: >-
       contains(fromJSON(needs.route.outputs.flows), 'ship')
+      && needs.route.outputs.ship-kind == 'go-cli'
       && github.event_name == 'push'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
     permissions:
@@ -1268,6 +1307,27 @@ jobs:
       environments: ${{ needs.route.outputs.build-environments }}
       max-glibc: ${{ needs.route.outputs.max-glibc }}
       max-glibcxx: ${{ needs.route.outputs.max-glibcxx }}
+
+  # An npm package's ship (#1058): its `build` job builds the package again at the merge, at the release's version, and checks it
+  # holds the files the record approved, with a read-only token and no environment; its `publish` job, which runs none of the
+  # package's code, enters the `release` environment and publishes the packed package to npm with no token (npm's trusted
+  # publishing), and the tag job attaches the `.tgz`. Only an npm package's push runs it (the route job's `ship-kind`). As its
+  # publish is in `release`, it carries the tag job's actor check, so no other bot reaches the publish.
+  ship-npm-package:
+    name: ship
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'ship')
+      && needs.route.outputs.ship-kind == 'npm-package'
+      && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/npm-package-ship.yml
 
   # A service, docs site or Shipyard-kind repo's own deploy (#961): `.github/workflows/ship.yml` on the pushed release branch, for a
   # repo that owns neither ship nor tag (the route job's `ship-hook` flow). `shipyard ship-hook` takes a run of that file at the
@@ -1345,12 +1405,13 @@ jobs:
         run: |
           node shipyard/bin/shipyard ship-hook --branch "$BRANCH" --sha "$SHA" --out "$GITHUB_OUTPUT"
 
-  # Enters the `release` environment, which allows `main` and `main-<x.y>` only. A Go CLI tags only once its ship job passed, and a
-  # repo with the ship hook once its `ship-hook` job passed, with the files that run uploaded; a Go library, whose tag is the
-  # publish, tags at the merge. The merge-back is the job below, so a failed merge-back never fails this one.
+  # Enters the `release` environment, which allows `main` and `main-<x.y>` only. A Go CLI tags only once its ship job passed, an npm
+  # package once its `ship-npm-package` job published it, with the packed `.tgz`, and a repo with the ship hook once its `ship-hook` job
+  # passed, with the files that run uploaded; a Go library, whose tag is the publish, tags at the merge. The merge-back is the job
+  # below, so a failed merge-back never fails this one.
   tag:
     name: tag
-    needs: [route, ship, ship-hook]
+    needs: [route, ship, ship-npm-package, ship-hook]
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -1360,7 +1421,7 @@ jobs:
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
       && (needs.route.outputs.tag-signal == 'merge'
-      || (needs.route.outputs.tag-signal == 'ship-job' && (needs.ship.result == 'success' || needs.ship-hook.result == 'success')))
+      || (needs.route.outputs.tag-signal == 'ship-job' && (needs.ship.result == 'success' || needs.ship-npm-package.result == 'success' || needs.ship-hook.result == 'success')))
     permissions:
       contents: read
       pull-requests: read
@@ -1369,8 +1430,9 @@ jobs:
     uses: ./.github/workflows/tag.yml
     with:
       signal: ${{ needs.route.outputs.tag-signal }}
-      # The ship job's result that lets it tag: the `ship-hook` job's with the hook, else the Go CLI's `ship` job's.
-      ship-result: ${{ needs.route.outputs.tag-signal == 'ship-job' && (contains(fromJSON(needs.route.outputs.flows), 'ship-hook') && needs.ship-hook.result || needs.ship.result) || '' }}
+      # The ship job's result that lets it tag: an npm package's `ship-npm-package` job's, the `ship-hook` job's with the hook, else the
+      # Go CLI's `ship` job's.
+      ship-result: ${{ needs.route.outputs.tag-signal == 'ship-job' && (needs.route.outputs.ship-kind == 'npm-package' && needs.ship-npm-package.result || contains(fromJSON(needs.route.outputs.flows), 'ship-hook') && needs.ship-hook.result || needs.ship.result) || '' }}
       floating-major: ${{ needs.route.outputs.floating-major == 'true' }}
       merge-back: false
       product: ${{ needs.route.outputs.product }}
@@ -1453,6 +1515,7 @@ jobs:
       && needs.route.result == 'success'
       && contains(fromJSON(needs.route.outputs.flows), 'tag')
       && needs.route.outputs.page-targets != ''
+      && needs.route.outputs.announce-held != 'true'
       && github.event_name == 'push'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
@@ -1504,6 +1567,10 @@ jobs:
   # `main-<x.y>` where that job ran, whatever the job's result: tag.yml names the tag only once the tag, the Release and the Shipped
   # comment are made, so a merge-back that needs a person (its own step there) never holds the announcement back, as on a push. It posts with the org's Slack token, so it carries the actor check, though it enters no
   # environment. announce.yml posts each output once per tag, so a `/shipped` run again for a tag already made posts nothing more.
+  # A push whose repo sets `announceAfterShip` (the route job's `announce-held`) runs `announce-proved` below instead, after
+  # `after-ship`; an `announce` or `shipped` dispatch runs here, and `shipyard announce` holds every output itself, when the config at
+  # the tag sets the key, until the after-ship report says test-shipped.yml passed for the release (lib/live-hold.js). A config it
+  # cannot read is no key there, as before the key existed.
   announce:
     name: announce
     needs: [route, tag, merge-back, shipped]
@@ -1514,6 +1581,7 @@ jobs:
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
       && ((contains(fromJSON(needs.route.outputs.flows), 'announce')
       && ((github.event_name == 'push'
+      && needs.route.outputs.announce-held != 'true'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
       && (needs.tag.outputs.tag != '' || needs.merge-back.outputs.tag != ''))
       || (github.event_name == 'workflow_dispatch'
@@ -1604,8 +1672,12 @@ jobs:
           WAIT: ${{ needs.route.outputs.after-ship-wait }}
           TAG: ${{ needs.tag.outputs.tag || needs.merge-back.outputs.tag }}
           REF: ${{ github.event.repository.default_branch }}
+          # A repo that sets `announceAfterShip`: wait for the report's run, which `announce-proved` and `page-proved` read.
+          AWAIT: ${{ needs.route.outputs.announce-held == 'true' && '10' || '' }}
         run: |
-          node shipyard/bin/shipyard after-ship --tag "$TAG" --workflows "$WORKFLOWS" --ref "$REF" --wait-minutes "$WAIT"
+          more=()
+          if [[ -n "$AWAIT" ]]; then more+=(--await-report "$AWAIT"); fi
+          node shipyard/bin/shipyard after-ship --tag "$TAG" --workflows "$WORKFLOWS" --ref "$REF" --wait-minutes "$WAIT" "${more[@]}"
 
   # The report of those workflows, in the release's Slack thread and as a comment on the release PR (docs/release-gate.md, "What
   # test-shipped.yml reports"): the `after-ship` job above dispatches it on the default branch, where the `slack` environment lets it run, with the tag and what each
@@ -1633,6 +1705,136 @@ jobs:
       wait-minutes: ${{ needs.route.outputs.after-ship-wait }}
     secrets:
       SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
+
+  # A report that proves a release the merge's own run held (a test that ended after the `after-ship` job stopped waiting, or one a
+  # person started by hand and reported, docs/release-announce.md, "A later pass") starts the announcement of that release, with no new
+  # test: the same `announce` dispatch on the default branch a person would make, which holds the release itself until the report on the
+  # release PR proves it. The report says so in its `proved-now` output, and the command reads the report on the release PR again before
+  # it starts anything: it takes no word of this run's. It holds no secret and enters no environment. A merge's run that has not ended may start it too
+  # (its own `announce-proved` job reads the report when it gets to it): each output reads what an earlier run did before it writes. The changelog page is not started here: it is written
+  # in the `release` environment, on `main`, by the merge's `page-proved` job, which a person runs again (Re-run job on the merge's run; this job's log says so, in a plain line, for a repo with a page).
+  late-announce:
+    name: late-announce
+    needs: [route, after-ship-report]
+    if: >-
+      !cancelled()
+      && needs.after-ship-report.result == 'success'
+      && needs.after-ship-report.outputs.proved-now == 'true'
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write        # start the announcement (a dispatch)
+      contents: read        # check out Shipyard's own code, and read the release's commit
+      id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
+      issues: read          # the release PR's comments: the report that proves the release
+      pull-requests: read
+    steps:
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/router.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows router.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=late-announce::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # The tag reaches the command as environment, never as shell text.
+      - name: Announce the proved release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.route.outputs.after-ship-tag }}
+        run: node shipyard/bin/shipyard late-announce --tag "$TAG"
+
+  # A repo that sets `announceAfterShip` is announced as live only once its `test-shipped.yml` has passed for the release
+  # (docs/release-announce.md, "Live once proved"). On such a push the `announce` and `page` jobs above do not run; these two run
+  # instead, after `after-ship`, whatever it came to, with the same inputs and `announce-after-ship: true` (the route read the key at
+  # this commit, so the hold applies whatever the config read there comes to); that job waits for the after-ship report's run first.
+  # Each command reads the newest after-ship report for the release on its release PR and writes nothing unless it says the test passed
+  # (lib/live-hold.js), so a failed, timed-out or unstarted test leaves the release unannounced, with no post, no "Live in" comment, no
+  # prep job closed and no page. Running the failed `after-ship` job again runs these again, and a pass then announces the release,
+  # once: each output reads what an earlier run did before it writes.
+  announce-proved:
+    name: announce-proved
+    needs: [route, tag, merge-back, after-ship]
+    if: >-
+      !cancelled()
+      && needs.route.result == 'success'
+      && needs.route.outputs.announce-held == 'true'
+      && contains(fromJSON(needs.route.outputs.flows), 'announce')
+      && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+      && (needs.tag.outputs.tag != '' || needs.merge-back.outputs.tag != '')
+    permissions:
+      contents: read
+      pull-requests: write   # the release PR's note that the line was posted
+      issues: write          # "Live in" comments, and the Bug a failed output files
+      id-token: write
+    uses: ./.github/workflows/announce.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag || needs.merge-back.outputs.tag }}
+      announce-after-ship: true
+    secrets:
+      slack-token: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
+
+  # The changelog page of a repo that sets `announceAfterShip`, after `after-ship` as above, in place of the `page` job. Enters the
+  # `release` environment.
+  page-proved:
+    name: page-proved
+    needs: [route, tag, after-ship]
+    if: >-
+      !cancelled()
+      && needs.route.result == 'success'
+      && needs.route.outputs.announce-held == 'true'
+      && contains(fromJSON(needs.route.outputs.flows), 'tag')
+      && needs.route.outputs.page-targets != ''
+      && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+      && needs.tag.result == 'success'
+      && needs.tag.outputs.tag != ''
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/changelog-page.yml
+    with:
+      page-targets: ${{ needs.route.outputs.page-targets }}
+      announce-after-ship: true
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   # ---------------------------------------------------------------------------
   # The dispatch actions of the other half of the table.
