@@ -23,16 +23,13 @@
 #         uses: ./.github/workflows/release-branch.yml
 #         with: { step: await, plugin: <a plugin's route> }
 #   a repo's own caller of cut.yml that passes `branch-by: app`, after its cut job; every job of the caller that reads the branch
-#   (its `open` job, open-release-pr.yml) needs this one too, so it starts only once the branch is placed:
+#   needs this one too, so it starts only once the branch is placed:
 #       await:
 #         needs: cut
 #         if: needs.cut.outputs.branch-request == 'true'
 #         permissions: { actions: write, contents: read, id-token: write }
 #         uses: turbot/shipyard-workflows/.github/workflows/release-branch.yml@v0
 #         with: { step: await }
-#       open:
-#         needs: [cut, await]
-#         uses: turbot/shipyard-workflows/.github/workflows/open-release-pr.yml@v0
 #   a repo's test-candidate.yml, after the job that made its production-plan commit and uploaded the request (mode `plan`):
 #       place-plan:
 #         needs: test

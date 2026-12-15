@@ -38,8 +38,17 @@
 #          requests write, for that repo alone) reaches only the post and the comments. A token the App cannot make, or an empty
 #          Slack token, is a warning and the job passes: a later poll tries again. A refused page fails its step, and the write
 #          token, the post and the comments still run (`!cancelled()`), so the release is held and never posted twice.
+#   ask    that dispatch with `step: ask` and an open release PR, on `main`, in `hub-release` (#1001): the Slack ask of the PR, as
+#          ask.yml does for a repo with a `slack` environment, which a plugin has not. `shipyard hub-ask` is `shipyard ask --pr` for
+#          the one PR, in the channel the caller's `ask-channels` names for the repo, tagging the approvers of the `hub-release`
+#          environment's `SHIPYARD_APPROVERS`, and keeps the one note on the PR that stops it asking twice, as the hub App. The poll
+#          starts it only when `ask-channels` is given, for a PR the ask would accept (lib/hub-due.js `askDue`). It checks out no
+#          file of the plugin repo. Its one token is the hub App's for that repo alone (contents read, issues read, pull requests
+#          write for the note) and reaches only the step that asks, which alone sees SHIPYARD_SLACK_BOT_TOKEN and the approver
+#          list. A missing list or token posts nothing and fails this run, naming what is missing; the gate and the tag are other
+#          runs and never wait on it.
 #
-# Why the key is safe in the four key jobs: the `hub-release` environment, which holds RELEASE_APP_CLIENT_ID and
+# Why the key is safe in the five key jobs: the `hub-release` environment, which holds RELEASE_APP_CLIENT_ID and
 # RELEASE_APP_PRIVATE_KEY, admits `main` alone, and each job checks it is on `main` and checks `repo`, `pr` and `step` before
 # any token is made. Shipyard runs from the published copy at this workflow's own commit (the OIDC `job_workflow_sha`), never a
 # plugin's code. Each token is the hub App's for the one repo named (`<name>` in the caller's org; the announce job's site token,
@@ -61,17 +70,17 @@ on:
   workflow_call:
     inputs:
       repo:
-        description: The plugin repo of a gate, a tag, a branch or an announce, as <name> in the caller's org. Empty on a find run.
+        description: The plugin repo of a gate, a tag, a branch, an announce or an ask, as <name> in the caller's org. Empty on a find run.
         type: string
         required: false
         default: ''
       pr:
-        description: The release PR's number, of a gate, a tag or an announce. Empty on a find run and a branch.
+        description: The release PR's number, of a gate, a tag, an announce or an ask. Empty on a find run and a branch.
         type: string
         required: false
         default: ''
       step:
-        description: gate, tag, branch or announce. Empty on a find run.
+        description: gate, tag, branch, announce or ask. Empty on a find run.
         type: string
         required: false
         default: ''
@@ -84,15 +93,20 @@ on:
         type: string
         required: false
         default: ''
+      ask-channels:
+        description: "Where a plugin's release PR is asked about in Slack, read by the poll and the ask job. One line per plugin family, as <repo-name prefix> <channel> (the prefix ends with -, the channel is a name such as #releases or an id). Blank lines and lines starting # are skipped. Left empty, no ask is started. The approvers are the SHIPYARD_APPROVERS variable of the hub-release environment."
+        type: string
+        required: false
+        default: ''
     secrets:
       START_APP_PRIVATE_KEY:
         description: The Start App's key, passed by name as the secret of the same name. Its value comes from the caller's start environment, and only the find job's token step reads it.
         required: false
       RELEASE_APP_PRIVATE_KEY:
-        description: The hub release App's key, passed by name as the secret of the same name. Its value comes from the caller's hub-release environment, which only main can use, and only the gate, tag, branch and announce jobs' token steps read it.
+        description: The hub release App's key, passed by name as the secret of the same name. Its value comes from the caller's hub-release environment, which only main can use, and only the gate, tag, branch, announce and ask jobs' token steps read it.
         required: false
       SHIPYARD_SLACK_BOT_TOKEN:
-        description: The Slack bot token that posts a plugin release's #releases line, passed by name as the secret of the same name. Only the announce job's post step reads it; without it the post is a warning and a later poll tries again.
+        description: The Slack bot token that posts a plugin release's #releases line and its approvers' ask, passed by name as the secret of the same name. Only the announce job's post step and the ask job's ask step read it; without it the post is a warning and a later poll tries again, and the ask fails and names it.
         required: false
 
 permissions: {}
@@ -118,6 +132,7 @@ jobs:
       PR: ${{ inputs.pr }}
       STEP: ${{ inputs.step }}
       HUB_APP_ID: ${{ inputs.hub-app-id }}
+      ASK_CHANNELS: ${{ inputs.ask-channels }}
     steps:
       # Before anything is read: the run is the caller's schedule or a run by hand on its default branch, with no repo, PR or
       # step (those are a gate's or a tag's, on main), and the start environment's names are there. Only whether the key is set
@@ -134,7 +149,7 @@ jobs:
             schedule|workflow_dispatch) ;;
             *) echo "::error title=Hub release::the hub's poll runs from its caller's schedule or by hand, and this run is a ${GITHUB_EVENT_NAME//[^a-z_]/?} event. Nothing was started"; exit 1 ;;
           esac
-          [[ -z "$REPO" && -z "$PR" && -z "$STEP" ]] || fail 'repo, pr and step go together: step gate, tag or announce with a repo and a PR, or step branch with a repo and no PR; leave all three empty to find what is due'
+          [[ -z "$REPO" && -z "$PR" && -z "$STEP" ]] || fail 'repo, pr and step go together: step gate, tag, announce or ask with a repo and a PR, or step branch with a repo and no PR; leave all three empty to find what is due'
           [[ "$HUB_APP_ID" =~ ^[1-9][0-9]{0,15}$ ]] || fail 'hub-app-id must be the hub release App'"'"'s id (digits)'
           default=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
           if [[ "$GITHUB_REF" != "refs/heads/$default" ]]; then
@@ -200,17 +215,20 @@ jobs:
           permission-checks: read
 
       # Reads only, and writes the list. Only the hub App's own shipyard/release check runs count as the gate's, and only its own
-      # Shipped comments and tags name a release to announce (`--announce`).
+      # Shipped comments and tags name a release to announce (`--announce`). With the caller's `ask-channels`, an open release PR
+      # whose repo has a channel there and that the ask would accept is due for its ask, unless the hub App's note says it was asked.
       - name: Find the due steps
         shell: bash
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
         run: |
+          args=()
+          if [[ -n "$ASK_CHANNELS" ]]; then args+=(--ask-channels "$ASK_CHANNELS"); fi
           node shipyard/bin/shipyard hub-due --org "$GITHUB_REPOSITORY_OWNER" --area pipelings-hub --app-id "$HUB_APP_ID" \
-            --announce --out "$RUNNER_TEMP/due.json"
+            --announce "${args[@]}" --out "$RUNNER_TEMP/due.json"
 
       # One dispatch of the caller on main for each due step, with the job's own token (the one token that may start a
-      # workflow that way). The repo goes as its name alone, and only a repo of this org is started. A gate, a tag or an announce
+      # workflow that way). The repo goes as its name alone, and only a repo of this org is started. A gate, a tag, an announce or an ask
       # carries its PR; a branch carries none (`-` in the list), and its job finds the waiting run itself.
       - name: Start each due step on main
         shell: bash
@@ -229,9 +247,9 @@ jobs:
               const [owner, name, extra] = String(d.repo).split("/");
               const ok = owner && owner.toLowerCase() === org.toLowerCase() && extra === undefined
                 && /^[A-Za-z0-9_.-]{1,100}$/.test(name || "") && !name.includes("..") && name !== "."
-                && (((d.step === "gate" || d.step === "tag" || d.step === "announce") && Number.isInteger(d.pr) && d.pr > 0)
+                && (((d.step === "gate" || d.step === "tag" || d.step === "announce" || d.step === "ask") && Number.isInteger(d.pr) && d.pr > 0)
                   || (d.step === "branch" && d.pr === undefined));
-              if (!ok) { console.error(`::error title=Hub release::hub-due listed a step that is not a gate, a tag or an announce of a PR, or a branch, of a repo of ${org}`); process.exit(2); }
+              if (!ok) { console.error(`::error title=Hub release::hub-due listed a step that is not a gate, a tag, an announce or an ask of a PR, or a branch, of a repo of ${org}`); process.exit(2); }
               console.log(`${name}\t${d.step === "branch" ? "-" : d.pr}\t${d.step}`);
             }
           ' "$RUNNER_TEMP/due.json" "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/due.tsv"
@@ -885,3 +903,120 @@ jobs:
         run: |
           node shipyard/bin/shipyard hub-announce --output comments --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" \
             --area pipelings-hub --kind plugin --app-id "$HUB_APP_ID" --page-done "$PAGE_DONE" --post-done "$POST_DONE"
+
+  ask:
+    name: ask
+    if: github.event_name == 'workflow_dispatch' && inputs.step == 'ask'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One ask pass per plugin repo at a time, so two passes cannot both ask: a second waits, then finds the first's note and asks
+    # nothing. The group is the repo's, not the PR's, as the ask of a repo is.
+    concurrency:
+      group: shipyard-hub-ask-${{ github.repository }}-${{ inputs.repo }}
+      cancel-in-progress: false
+    environment: hub-release    # the caller's: RELEASE_APP_CLIENT_ID, RELEASE_APP_PRIVATE_KEY and SHIPYARD_APPROVERS, on main only
+    permissions:
+      contents: read   # check out shipyard's published code at this workflow's commit
+      id-token: write  # learn which commit of this workflow is running (job_workflow_sha)
+    env:
+      REPO: ${{ inputs.repo }}
+      PR: ${{ inputs.pr }}
+      STEP: ${{ inputs.step }}
+      HUB_APP_ID: ${{ inputs.hub-app-id }}
+      ASK_CHANNELS: ${{ inputs.ask-channels }}
+    steps:
+      # Before anything is read or any token made, as in the gate job.
+      - name: Check the run and its inputs
+        shell: bash
+        env:
+          CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          fail() { echo "::error title=Hub release::$1. Nothing was asked"; exit 2; }
+          missing=()
+          [ -n "$CLIENT_ID" ] || missing+=("the variable RELEASE_APP_CLIENT_ID is not set in the hub-release environment")
+          [ "$HAS_KEY" = "true" ] || missing+=("the secret RELEASE_APP_PRIVATE_KEY is not set in the hub-release environment, or the caller does not pass it by name")
+          for m in "${missing[@]}"; do echo "::error title=Hub release::${m}: set it up as docs/release-hub.md in turbot/shipyard says. Nothing was asked"; done
+          [ "${#missing[@]}" -eq 0 ] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error title=Hub release::the hub key is read only by a dispatch on main, and this run is not one. Nothing was asked"
+            exit 1
+          fi
+          [[ "$STEP" == ask ]] || fail 'step must be ask'
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]{1,100}$ && "$REPO" != *..* && "$REPO" != . ]] || fail 'repo must be a repo'"'"'s name in this org, with no owner'
+          [[ "$PR" =~ ^[1-9][0-9]{0,9}$ ]] || fail 'pr must be the open release PR'"'"'s number'
+          [[ "$HUB_APP_ID" =~ ^[1-9][0-9]{0,15}$ ]] || fail 'hub-app-id must be the hub release App'"'"'s id (digits)'
+
+      # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+      # workflow, which is the commit of shipyard to run.
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/hub-release.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows hub-release.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Hub release::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      # Shipyard's published code alone: nothing of the plugin repo is checked out. The ask reads the plugin through the API.
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # The one token, for the one plugin repo: the release PR, its reviews and its changes, the facts and the prep file at its head,
+      # and the one note that keeps it from asking twice (pull requests write: GitHub answers 403 to a comment on a PR from a token
+      # with pull-requests read, whatever issues says). The action revokes it when the job ends.
+      - name: Make the hub App's token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repo }}
+          permission-contents: read
+          permission-pull-requests: write
+          permission-issues: read
+
+      # One pass, for the one PR. The Slack token and the approver list are in this step's environment and no other's. Inputs reach
+      # the command as environment, never as shell text. The command refuses a repo of another area or kind before it reads the PR,
+      # and fails, naming what is missing, with no approver list or no Slack token.
+      # Exit 1 is a refusal (the PR is a draft again, its record is out of date, or the repo has no channel in the map): it is not a
+      # failure, and the next poll starts the ask again if the PR is still due. Anything else fails the run.
+      - name: Ask
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          SHIPYARD_APPROVERS: ${{ vars.SHIPYARD_APPROVERS }}
+          SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
+        run: |
+          rc=0
+          node shipyard/bin/shipyard hub-ask --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" --area pipelings-hub --kind plugin \
+            --app-id "$HUB_APP_ID" --ask-channels "$ASK_CHANNELS" || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "::notice title=Hub release::the release PR is not ready to be asked about (see the lines above): a later poll starts the ask again"
+            exit 0
+          fi
+          exit "$rc"

@@ -17,13 +17,14 @@
 #                  there is none to wait for.
 #   workflow_dispatch  on a branch other than main, both jobs run, for the run's own branch and commit. A
 #                  `release/<version>` branch the cut made with the job's own token starts no workflow, for
-#                  what that token does starts none, so the candidate gets no push or pull_request run. One
-#                  the area's release App placed (the cut's `branch-by: app`, #929) is an ordinary push and
-#                  starts the push run once more. Either way the docs repo's `release-pr.yml` is started on
-#                  that branch (open-release-pr does it) and calls this workflow, so the candidate gets a
-#                  preview and its PR the deployment; after the App's push the same branch is built twice,
-#                  which changes nothing. A dispatch needs write access, as a push to a branch does. A
-#                  dispatch on main starts nothing.
+#                  what that token does starts none, so the candidate gets no push run (the release PR the fleet
+#                  opens as its App does start a pull_request run). One the area's release App placed (the cut's
+#                  `branch-by: app`, #929) is an ordinary push and starts the push run. Shipyard sends no dispatch
+#                  of `release-pr.yml` (the opener that did is gone), so where the cut's own token made the branch,
+#                  a person dispatches the docs repo's `release-pr.yml` on it, which calls this workflow, and the
+#                  candidate gets a preview and its PR the deployment. After the App's push a dispatch builds the
+#                  same branch twice, which changes nothing. A dispatch needs write access, as a push to a branch
+#                  does. A dispatch on main starts nothing.
 #
 # It writes no comment and edits no PR body (its token holds neither issues nor pull-requests),
 # so a public docs repo never holds the PR for a bot's text. The App's private key is a secret

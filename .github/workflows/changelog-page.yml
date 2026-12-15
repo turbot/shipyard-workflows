@@ -10,7 +10,7 @@
 # The caller runs it as a job after `tag` has finished (needs: [ship, tag]), in its push-to-main workflow, beside Homebrew. Like
 # tag.yml it runs in the caller's `release` environment (docs/release-apps.md), which only main can use, and makes the area's
 # release App token there: for the one site repo alone, with contents and pull requests write. The App is installed on the site
-# repo too. Nothing here checks out the caller's repo or runs its code; the release PR and `.github/release.json` at the merge
+# repo too. Nothing here checks out the caller's repo or runs its code; the release PR and `.github/shipyard.yml` at the merge
 # commit, and the notes in the release PR's body (checked against its cut commit), are read from GitHub, and their text is data.
 
 name: Changelog page
@@ -19,7 +19,7 @@ on:
   workflow_call:
     inputs:
       automation-logins:
-        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps and the Actions bot) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
+        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
         type: string
         required: false
         default: ''
@@ -33,7 +33,7 @@ on:
         type: string
         default: v
       page-targets:
-        description: 'Where a page may go, comma-separated <owner>/<name>:<folder>/ entries, such as example-org/example-site:content/changelog/. A page for another repo, or outside the folder, is refused, whatever .github/release.json says.'
+        description: 'Where a page may go, comma-separated <owner>/<name>:<folder>/ entries, such as example-org/example-site:content/changelog/. A page for another repo, or outside the folder, is refused, whatever .github/shipyard.yml says.'
         type: string
         required: true
       announce-after-ship:

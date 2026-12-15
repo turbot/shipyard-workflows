@@ -65,10 +65,11 @@
 # ones of the workflows it ran, and of any workflow that finished on the build's source commit (the
 # approver sees no run awaiting approval), and leaves the rest.
 #
-# A CLI's release PR is opened with the job's own token, and GitHub creates no workflow run for an
-# event that token causes, bar `workflow_dispatch` and `repository_dispatch`: so the caller's Slack ask,
-# started by `workflow_run` of this record, never runs. With `ask-workflow` set, the record starts the
-# ask itself once the body says SHIP (below), by `workflow_dispatch` on the default branch with the PR's number.
+# The fleet opens every release PR as its App, and an App's PR starts workflows, so a caller whose record is a
+# workflow of its own (a CLI's `release-pr.yml`) sets no `ask-workflow`: its Slack ask starts by `workflow_run` of
+# this record. A record that no ask of the caller can follow that way (the router's, one job of `shipyard-release.yml`,
+# and the record of a repo that owns `record`) sets `ask-workflow`, and the record starts the ask itself once the body
+# says SHIP (below), by `workflow_dispatch` on the default branch with the PR's number.
 #
 # Where `gate-workflow` is set the record sets no status and starts the release gate instead (docs/release-gate.md); this paragraph is for a repo that does not.
 # The same step that writes the body sets one commit status, `shipyard/release`, on the PR's head,
@@ -90,7 +91,7 @@ on:
         required: false
         default: ''
       results-run:
-        description: The id of the Actions run of this repo that built, tested and staged the candidate. Its artifact `results` holds `results.json`, and `template-diff.txt` and `prod-plan.txt` when the repo's `.github/release.json` switches them on (docs/release-record.md). Required unless `review` is true.
+        description: The id of the Actions run of this repo that built, tested and staged the candidate. Its artifact `results` holds `results.json`, and `template-diff.txt` and `prod-plan.txt` when the repo's `.github/shipyard.yml` switches them on (docs/release-record.md). Required unless `review` is true.
         type: string
         required: false
         default: ''
@@ -125,7 +126,7 @@ on:
         required: false
         default: '10'
       ask-workflow:
-        description: The file name of this repo's ask workflow (in .github/workflows), such as `ask.yml`. It must accept `workflow_dispatch` with an input `pr`, or, for `shipyard-release.yml`, with the inputs `action` and `args`. When it is set and the record has just written SHIP at the PR's head, the record starts it on the default branch with the PR's number, once for each head, because a CLI's release PR is opened with the job's token and so starts no `workflow_run` of its own. A run of it is not judged by the record. Left empty, nothing is started (docs/release-ask.md).
+        description: The file name of this repo's ask workflow (in .github/workflows), such as `ask.yml`. It must accept `workflow_dispatch` with an input `pr`, or, for `shipyard-release.yml`, with the inputs `action` and `args`. When it is set and the record has just written SHIP at the PR's head, the record starts it on the default branch with the PR's number, once for each head. Set it only where no `workflow_run` of the caller's ask can follow the record (the router's, a repo that owns `record`); a CLI's own `release-pr.yml`, whose release PR the fleet opens, leaves it empty. A run of it is not judged by the record. Left empty, nothing is started (docs/release-ask.md).
         type: string
         required: false
         default: ''
@@ -846,10 +847,11 @@ jobs:
             --dir caller --out "$RUNNER_TEMP/record.md" --changelog "$CHANGELOG" --armed-label "$ARMED_LABEL" "${args[@]}" \
             | tee "$RUNNER_TEMP/record.log"
 
-      # A CLI's release PR is opened with the job's token, so no `workflow_run` follows this run and the caller's ask never starts
-      # (GitHub creates no run for an event that token causes, bar `workflow_dispatch`). With `ask-workflow` set, a record that
-      # has just written SHIP starts the ask itself: `workflow_dispatch` on the default branch with the PR's number, which the
-      # job's token does start. The ask workflow keeps every check it makes (a draft, a missing or stale record, the default branch).
+      # Where no `workflow_run` of the caller's ask can follow this record (the router's, a repo that owns `record`), the ask
+      # is started here. With `ask-workflow` set, a record that has just written SHIP starts the ask itself:
+      # `workflow_dispatch` on the default branch with the PR's number, which the job's token does start (an event that token
+      # causes starts no other workflow). The ask workflow keeps every check it makes (a draft, a missing or stale record,
+      # the default branch).
       # Only for a record that says SHIP, only while the PR is still at the head this run recorded, ready for review, and
       # once for each head: a commit status `shipyard/ask` on the head says it was started, so a record run that comes again on
       # the same head starts nothing. The ask is a courtesy and never holds a release: one that cannot be started is a warning.

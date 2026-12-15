@@ -5,7 +5,7 @@
 # `v<major>` (`v0`), the tag each release moves to its own commit. See the README for the caller.
 #
 # Safe on `pull_request_target`: nothing here checks out or runs the PR's code. It reads
-# the base branch's .github/shipyard.yml (or .github/release.json while the repo has not moved) and runs
+# the base branch's .github/shipyard.yml and runs
 # shipyard at the commit this workflow itself was called at.
 
 name: Changelog line
@@ -33,7 +33,6 @@ jobs:
           path: caller
           sparse-checkout: |
             .github/shipyard.yml
-            .github/release.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

@@ -1,0 +1,153 @@
+# The check of a Go CLI prerelease's Linux binaries, between its build and its publish (docs/release-prerelease.md): where the commit the
+# prerelease is built from declares a glibc or GLIBCXX limit (`build.glibc`, `build.glibcxx` in its `.github/shipyard.yml`), a Linux
+# binary that needs a newer version, or any binary that reports a Go version other than the one the repo pins (the `toolchain` line of
+# go.mod), stops the prerelease before anything is published, and the error names the binary and the versions. It is the check a
+# release is held to (docs/release-cli.md, "The Linux limit").
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to
+# .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
+# `v<major>` (`v0`), the tag each release moves to its own commit.
+#
+# It runs on `main`, as its own job of the router's `prerelease` run, for every Go CLI prerelease, and the publish needs it to pass. It
+# reads the limits from `.github/shipyard.yml` at the commit, the file that also told the build whether to keep its binaries, never
+# from `main`'s; a commit that declares none passes with nothing read. The build (go-cli-prerelease-build.yml) is the work branch's
+# code and keeps no checkout of shipyard, no `id-token` and no secret, so the check is no step of it. What this job reads is the
+# binaries the build kept beside the archives, from the same goreleaser run, not the archives that are published: the ship's check
+# holds the binaries goreleaser built in the same way, before it collects the archives. So the work branch's code makes what is
+# checked, as it does at a release. This job holds no key, names no environment and checks out nothing of the repo's. It reads the
+# build run from GitHub and refuses it unless it is this commit's successful build on this branch (the publish step checks the same
+# again), takes the binaries (the artifact `<assets>-<tag>-binaries`) and the archives (`<assets>-<tag>`) the run made last, by their
+# ids, and reads the binaries with `shipyard prerelease-check`. The files are data: they are read with `readelf` and
+# `go version -m`, which open a file and never run it. Its output `assets-artifact` is the id of the archives it took with the
+# binaries: the publish takes that artifact, and refuses when the build was run again since. A check that names none fails, and the
+# router publishes nothing without it.
+# Inputs reach the command as environment, never as shell text.
+
+name: Prerelease check
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: The full 40-character commit the prerelease is of. The build run must be at it.
+        type: string
+        required: true
+      branch:
+        description: The work branch the commit is the tip of (develop, develop-<x.y>), or the candidate (release/X.Y.Z).
+        type: string
+        default: develop
+      tag:
+        description: The tag the start step named (needs.<start job>.outputs.tag), which the build was made for.
+        type: string
+        required: true
+      assets:
+        description: The name the build uploads its files under, without the tag (`release-assets`). The binaries it kept are `<assets>-<tag>-binaries`.
+        type: string
+        required: true
+      workflow:
+        description: The file name of the repo's build workflow, the one prerelease-build.yml started (shipyard-release.yml).
+        type: string
+        required: true
+      build-run:
+        description: The id of the build run (needs.<build job>.outputs.run of prerelease-build.yml).
+        type: string
+        required: true
+      go-version-file:
+        description: The file that names the Go version, relative to the repo, as the build kept it (go.mod). Its `toolchain` line is the Go version every binary must report.
+        type: string
+        default: go.mod
+    outputs:
+      assets-artifact:
+        description: The id of the artifact `<assets>-<tag>` of the build run that the check took with the binaries it read. The publish takes the files by this id.
+        value: ${{ jobs.check.outputs.assets-artifact }}
+
+permissions: {}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read         # the build run and its artifacts, which another run of this repo made
+      contents: read
+      id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
+    outputs:
+      assets-artifact: ${{ steps.check.outputs.assets-artifact }}
+    steps:
+      - name: Check the run is on main
+        shell: bash
+        run: |
+          if ! [[ "$GITHUB_REF" =~ ^refs/heads/main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            echo "::error title=Prerelease check::the check runs from main or main-<x.y>, as the start, the build and the publish do: start the prerelease workflow on main. Nothing was checked"
+            exit 1
+          fi
+
+      - name: Find this workflow's commit
+        # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
+        # workflow, which is the commit of shipyard to run.
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/prerelease-check.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows prerelease-check.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Prerelease check::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ steps.self.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # Only the job's own token reads the run (`actions: read`) and the commit's `.github/shipyard.yml` (`contents: read`), and only
+      # this repo's runs are searched. The command downloads the binaries itself, by the id of the one the run made last.
+      - name: Hold the binaries to the Linux limit
+        id: check
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          BRANCH: ${{ inputs.branch }}
+          TAG: ${{ inputs.tag }}
+          ASSETS: ${{ inputs.assets }}
+          BUILD_WORKFLOW: ${{ inputs.workflow }}
+          BUILD_RUN: ${{ inputs.build-run }}
+          GO_VERSION_FILE: ${{ inputs.go-version-file }}
+          BINARIES_DIR: ${{ runner.temp }}/prerelease-binaries
+        run: |
+          node shipyard/bin/shipyard prerelease-check --commit "$COMMIT" --branch "$BRANCH" --tag "$TAG" --assets "$ASSETS" \
+            --build-workflow "$BUILD_WORKFLOW" --build-run "$BUILD_RUN" --dir "$BINARIES_DIR" --go-mod "$GO_VERSION_FILE"
+
+      # The id is what ties the files that were checked to the files that are published: the publish downloads that artifact, and with
+      # none it would take the ones the run made last, which nothing may have checked. A check that passed and named no artifact is no
+      # pass, so this step fails the job, and the router's publish, which needs it to pass and the id to be there, does not run.
+      - name: Check the check named the files it read
+        shell: bash
+        env:
+          ASSETS_ARTIFACT: ${{ steps.check.outputs.assets-artifact }}
+        run: |
+          if ! [[ "$ASSETS_ARTIFACT" =~ ^[1-9][0-9]{0,15}$ ]]; then
+            echo "::error title=Prerelease check::the check passed and named no artifact of the build run as the files it read, so the publish could take files nothing checked. Nothing was published. Start the prerelease again"
+            exit 1
+          fi

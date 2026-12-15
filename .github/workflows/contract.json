@@ -221,6 +221,10 @@
           "contents": "read",
           "id-token": "write"
         },
+        "ask": {
+          "contents": "read",
+          "id-token": "write"
+        },
         "branch": {
           "contents": "read",
           "id-token": "write"
@@ -283,18 +287,6 @@
         }
       }
     },
-    "open-release-pr.yml": {
-      "inputs": [],
-      "secrets": [],
-      "jobs": {
-        "open": {
-          "actions": "write",
-          "contents": "read",
-          "id-token": "write",
-          "pull-requests": "write"
-        }
-      }
-    },
     "pr.yml": {
       "inputs": [],
       "secrets": [],
@@ -352,6 +344,23 @@
       "jobs": {
         "build": {
           "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        }
+      }
+    },
+    "prerelease-check.yml": {
+      "inputs": [
+        "assets",
+        "build-run",
+        "commit",
+        "tag",
+        "workflow"
+      ],
+      "secrets": [],
+      "jobs": {
+        "check": {
+          "actions": "read",
           "contents": "read",
           "id-token": "write"
         }
@@ -459,20 +468,6 @@
           "contents": "read",
           "id-token": "write",
           "issues": "read",
-          "pull-requests": "read",
-          "statuses": "read"
-        }
-      }
-    },
-    "release-start.yml": {
-      "inputs": [],
-      "secrets": [],
-      "jobs": {
-        "start": {
-          "checks": "read",
-          "contents": "read",
-          "id-token": "write",
-          "issues": "write",
           "pull-requests": "read",
           "statuses": "read"
         }
@@ -628,6 +623,11 @@
         },
         "prerelease-build": {
           "actions": "write",
+          "contents": "read",
+          "id-token": "write"
+        },
+        "prerelease-check": {
+          "actions": "read",
           "contents": "read",
           "id-token": "write"
         },

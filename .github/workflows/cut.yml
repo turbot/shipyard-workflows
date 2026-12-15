@@ -110,7 +110,7 @@ on:
         required: false
         default: CHANGELOG.md
       profile:
-        description: 'light: a light release (docs/how-we-release.md, "Light releases"), for a repo whose .github/release.json says "profile": "light". The cut reads no prep file and writes no CHANGELOG section or release notes; its version is the day''s. Leave out prep-run and prep-file. Empty: the full release.'
+        description: 'light: a light release (docs/how-we-release.md, "Light releases"), for a repo whose .github/shipyard.yml says "profile": "light". The cut reads no prep file and writes no CHANGELOG section or release notes; its version is the day''s. Leave out prep-run and prep-file. Empty: the full release.'
         type: string
         required: false
         default: ''

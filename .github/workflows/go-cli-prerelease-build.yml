@@ -9,6 +9,12 @@
 # .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
 # `v<major>` (`v0`), the tag each release moves to its own commit.
 #
+# Where the commit declares a Linux limit (`max-glibc`, `max-glibcxx`, which the router reads from this run's own commit), each build
+# also keeps the binaries goreleaser made, its `dist/artifacts.json` and the Go version file, and the merge job uploads them as the
+# artifact `<artifact>-binaries`, beside the archives, which the router's `prerelease-check` job (prerelease-check.yml, on `main`, after
+# this run and before the publish) holds to the limits the same commit declares with `shipyard linux-binaries`' own check. The check is no step of this workflow: this run is the work branch's code, so it could skip a
+# check it holds, and it keeps no shipyard to run one with. A repo that declares no limit keeps nothing more than it did.
+#
 # It builds what go-cli-ship.yml builds at a merge (the steps from "Set up Go" on are the same text bar their `if:`, their comments and the title of an error, which a test keeps so). The
 # work branch's code runs here, with the work branch's ref: it holds no secret and cannot reach the release key, and its cache is the work
 # branch's own, so nothing it saves is restored in a run on `main`. The job holds `contents: read` and nothing else: no `id-token`, no
@@ -70,6 +76,14 @@ on:
         description: 'The build environments, one for each set of targets that needs its own (docs/release-cli.md, "A build environment for each OS"): a JSON list of objects, each with a name (lower-case letters, digits and hyphens), and a runner, image, platform and goreleaser file of its own (any left empty takes the input of that name, the runner ubuntu-latest). Each environment builds what its goreleaser file names, in its own job, and the release is every file they made with one checksums.txt. Given, build-image and platform are left empty. Left empty, one build, with the inputs above.'
         type: string
         default: ''
+      max-glibc:
+        description: 'The newest glibc version the Linux binaries may need, such as 2.28. Given, the build keeps its binaries as the artifact `<artifact>-binaries`, which the prerelease''s check job reads before anything is published (docs/release-prerelease.md). Left empty, none are kept.'
+        type: string
+        default: ''
+      max-glibcxx:
+        description: 'The newest GLIBCXX version (the C++ runtime) the Linux binaries may need, such as 3.4.25. Kept as max-glibc is; either one starts it.'
+        type: string
+        default: ''
       artifact:
         description: 'The name of the artifact the files are uploaded as, <assets>-<tag> (release-assets-v1.5.0-rc.1): the prerelease''s build and publish steps look for that name, so a build made for another tag is never taken for this one.'
         type: string
@@ -114,6 +128,8 @@ jobs:
           ENVIRONMENT: ${{ matrix.name }}
           ENVIRONMENTS: ${{ inputs.environments }}
           ONE_IMAGE: ${{ inputs.build-image }}${{ inputs.platform }}
+          MAX_GLIBC: ${{ inputs.max-glibc }}
+          MAX_GLIBCXX: ${{ inputs.max-glibcxx }}
         run: |
           fail() { echo "::error title=Go CLI prerelease build::$1"; exit 2; }
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail 'commit is a full 40-character commit id'
@@ -130,6 +146,9 @@ jobs:
           [[ "$RUNNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail 'runner is the name of a runner, such as ubuntu-latest'
           [[ -z "$PLATFORM" || "$PLATFORM" =~ ^linux/(amd64|arm64)$ ]] || fail 'platform is linux/amd64 or linux/arm64'
           [[ -z "$BUILD_IMAGE" || "$BUILD_IMAGE" =~ ^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]] || fail 'build-image is a container image name, such as ghcr.io/example/builder:v1'
+          version_ok() { [[ -z "$1" || "$1" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; }
+          version_ok "$MAX_GLIBC" || fail 'max-glibc is a version such as 2.28'
+          version_ok "$MAX_GLIBCXX" || fail 'max-glibcxx is a version such as 3.4.25'
           IFS=',' read -ra listed <<< "$SIBLINGS"
           for item in "${listed[@]}"; do
             item="${item//[[:space:]]/}"
@@ -305,6 +324,45 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # Where a Linux limit is declared, the binaries goreleaser made are kept for the prerelease's check job, which holds them to it on
+      # `main`, after this run and before anything is published: each Binary of `dist/artifacts.json` at its own path, the file itself
+      # and the Go version file, under this environment's name. Nothing is read or run here. The files are data, as the release files are.
+      - name: Keep this build's binaries for the Linux check
+        if: ${{ inputs.max-glibc != '' || inputs.max-glibcxx != '' }}
+        shell: bash
+        env:
+          BUILD_NAME: ${{ matrix.name || 'default' }}
+          ENVIRONMENT: ${{ matrix.name }}
+          GO_VERSION_FILE: ${{ inputs.go-version-file }}
+        run: |
+          set -euo pipefail
+          repo=caller
+          out="$RUNNER_TEMP/binaries/$BUILD_NAME"
+          [ -f "$repo/dist/artifacts.json" ] || { echo "::error title=Go CLI prerelease build::goreleaser left no dist/artifacts.json, so there is no list of the binaries to hold to the Linux limit"; exit 1; }
+          mkdir -p "$out/dist" "$out/$(dirname "$GO_VERSION_FILE")"
+          cp "$repo/dist/artifacts.json" "$out/dist/artifacts.json"
+          # One of several named environments, which the check does not need a Linux binary from (a macOS build): the repo's own name for
+          # it could be `default`, so the folder's name does not say whether the repo named any.
+          if [ -n "$ENVIRONMENT" ]; then echo named > "$out/named"; fi
+          [ -f "$repo/$GO_VERSION_FILE" ] || { echo "::error title=Go CLI prerelease build::the Go version file is not in the repo, so the Go version it pins cannot be checked"; exit 1; }
+          cp "$repo/$GO_VERSION_FILE" "$out/$GO_VERSION_FILE"
+          jq -r '.[] | select(.type == "Binary") | .path' "$repo/dist/artifacts.json" | while IFS= read -r file; do
+            # A path is never printed until it is known to be a plain one inside dist/, so the list cannot write a workflow command.
+            [[ "$file" =~ ^dist/[A-Za-z0-9._+@=~/-]+$ && "$file" != *..* ]] || { echo "::error title=Go CLI prerelease build::dist/artifacts.json lists a binary at a path that is not a plain one inside dist/"; exit 1; }
+            [ -f "$repo/$file" ] || { echo "::error title=Go CLI prerelease build::dist/artifacts.json lists a binary that goreleaser left no file for in dist/"; exit 1; }
+            mkdir -p "$out/$(dirname "$file")"
+            cp "$repo/$file" "$out/$file"
+          done
+
+      - name: Upload this build's binaries
+        if: ${{ inputs.max-glibc != '' || inputs.max-glibcxx != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ format('{0}-binaries-{1}', inputs.artifact, matrix.name || 'default') }}
+          path: ${{ runner.temp }}/binaries
+          if-no-files-found: error
+          retention-days: 14
+
   # The files of every build environment, as one release: each file once, and one checksums.txt that lists them all. It runs none of the
   # repo's code and holds no permission.
   merge:
@@ -407,5 +465,24 @@ jobs:
         with:
           name: ${{ inputs.artifact }}
           path: ${{ runner.temp }}/release-files/*
+          if-no-files-found: error
+          retention-days: 14
+
+      # Every build's binaries as one artifact, a folder for each environment, for the prerelease's check job (see the head of this
+      # file). Only where a Linux limit is declared.
+      - name: Download the builds' binaries
+        if: ${{ inputs.max-glibc != '' || inputs.max-glibcxx != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ format('{0}-binaries-*', inputs.artifact) }}
+          path: ${{ runner.temp }}/binaries
+          merge-multiple: true
+
+      - name: Upload the binaries to check
+        if: ${{ inputs.max-glibc != '' || inputs.max-glibcxx != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ format('{0}-binaries', inputs.artifact) }}
+          path: ${{ runner.temp }}/binaries
           if-no-files-found: error
           retention-days: 14

@@ -40,7 +40,8 @@
 #   dispatch `reship`                   the cut of a re-ship (cut.yml), on the default branch, and the wait for its branch as after a
 #                                       cut (branch-await); none for a repo that owns its cut
 #   dispatch `prerelease`               a prerelease's start (prerelease.yml), the start of its build on the work branch and the wait for
-#                                       it (prerelease-build.yml), then its publish, on `main` or `main-<x.y>`
+#                                       it (prerelease-build.yml), for a Go CLI the check of its binaries against the Linux limits its
+#                                       commit declares (prerelease-check.yml), then its publish, on `main` or `main-<x.y>`
 #   dispatch `prerelease-files`         the build of a prerelease's files by kind (a go-cli's, go-cli-prerelease-build.yml), on the
 #                                       work branch: the dispatch the `prerelease` run above makes, never on `main`
 #   dispatch `announce`                 the announcement (announce.yml) of the tag `args.tag` names, on the default branch
@@ -1960,18 +1961,59 @@ jobs:
       platform: ${{ needs.route.outputs.platform }}
       siblings: ${{ needs.route.outputs.siblings }}
       environments: ${{ needs.route.outputs.build-environments }}
+      max-glibc: ${{ needs.route.outputs.max-glibc }}         # the Linux limit this run's commit declares: the build keeps its binaries for the check below
+      max-glibcxx: ${{ needs.route.outputs.max-glibcxx }}
       artifact: ${{ format('{0}-{1}', needs.route.outputs.assets, needs.route.outputs.pre-tag) }}   # <assets>-<tag>, the name the prerelease's build and publish steps look for
 
+  # The Linux limit of a Go CLI's prerelease: after the build and before the publish, on `main`, in a job of its own, for every Go CLI
+  # prerelease. The limits are the ones `.github/shipyard.yml` declares at the commit the prerelease is built from (`build.glibc`,
+  # `build.glibcxx`), which the check reads from GitHub itself, never `main`'s: the build read the same file to know whether to keep its
+  # binaries. A commit that declares none passes with nothing read. The build runs the work branch's code and keeps no checkout of
+  # shipyard, no `id-token` and no secret, so the check is this job's: it holds no key, names no environment and checks out nothing of
+  # the repo's, and reads the binaries the build kept beside its archives (`shipyard prerelease-check`, which holds them to the limits
+  # the ship holds a release to, as the ship holds the binaries its build made). A binary over the limit, or reporting a Go version
+  # other than the pinned one, fails this job and so the publish, which needs it to pass: nothing is tagged or published. It names the
+  # archives' artifact it took with the binaries (`assets-artifact`), which the publish takes by that id.
+  prerelease-check:
+    name: prerelease-check
+    needs: [route, prerelease-start, prerelease-build]
+    if: >-
+      needs.route.result == 'success'
+      && needs.prerelease-start.result == 'success'
+      && needs.prerelease-build.result == 'success'
+      && contains(fromJSON(needs.route.outputs.flows), 'prerelease')
+      && needs.route.outputs.pre-build == 'go-cli'
+      && github.event_name == 'workflow_dispatch'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+    permissions:
+      actions: read         # the build run and its binaries, which another run of this repo made
+      contents: read        # the commit's .github/shipyard.yml, for its limits
+      id-token: write
+    uses: ./.github/workflows/prerelease-check.yml
+    with:
+      commit: ${{ needs.route.outputs.commit }}
+      branch: ${{ needs.route.outputs.pre-branch }}
+      tag: ${{ needs.prerelease-start.outputs.tag }}
+      assets: ${{ needs.route.outputs.assets }}
+      workflow: shipyard-release.yml
+      build-run: ${{ needs.prerelease-build.outputs.run }}
+
   # After the start and, for a kind that has files, after their build: a build that failed or was skipped publishes nothing, so no
-  # empty prerelease is made. A kind with no build has its build job skipped, which `!cancelled()` lets this job run after.
+  # empty prerelease is made. A kind with no build has its build job skipped, which `!cancelled()` lets this job run after. A Go CLI's
+  # check above must have passed too, whatever `main` declares: a skipped check is no pass, so nothing is published without it. Its
+  # files are the ones the check named, by id, and a check that passed and named none publishes nothing: an empty id would make the
+  # publish take the files the run made last, which may not be the ones checked (the check itself fails, saying so, before that).
   prerelease-publish:
     name: prerelease-publish
-    needs: [route, prerelease-start, prerelease-build]
+    needs: [route, prerelease-start, prerelease-build, prerelease-check]
     if: >-
       !cancelled()
       && needs.route.result == 'success'
       && needs.prerelease-start.result == 'success'
       && (needs.route.outputs.pre-build == '' || needs.prerelease-build.result == 'success')
+      && (needs.route.outputs.pre-build != 'go-cli' || (needs.prerelease-check.result == 'success' && needs.prerelease-check.outputs.assets-artifact != ''))
       && contains(fromJSON(needs.route.outputs.flows), 'prerelease')
       && github.event_name == 'workflow_dispatch'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
@@ -1995,5 +2037,6 @@ jobs:
       assets: ${{ needs.route.outputs.assets }}
       build-workflow: shipyard-release.yml
       build-run: ${{ needs.prerelease-build.outputs.run }}
+      assets-artifact: ${{ needs.prerelease-check.outputs.assets-artifact || '' }}   # the files the check named; empty for a kind with no files
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

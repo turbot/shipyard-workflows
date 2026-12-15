@@ -83,6 +83,10 @@ on:
         description: 'With step publish when assets is named: the id of the build run (needs.<build job>.outputs.run of prerelease-build.yml). It must be a run of build-workflow on the work branch, at the commit, that ended with success.'
         type: string
         default: ''
+      assets-artifact:
+        description: 'With step publish when assets is named: the id of the artifact `<assets>-<tag>` that a check of the build read (needs.<check job>.outputs.assets-artifact of prerelease-check.yml). Given, those files are published, and the publish refuses when the build run has made newer ones since, which nothing checked. Left empty, the files the run made last.'
+        type: string
+        default: ''
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: With both steps, the release App's key, passed by name as the secret of the same name (docs/release-tag.md). Its value comes from the caller's release environment. Both jobs make a token from it to read the approver team; only the publish job makes one that writes.
@@ -204,7 +208,7 @@ jobs:
     timeout-minutes: 30
     environment: release    # the caller's: RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY (docs/release-apps.md)
     permissions:
-      contents: read        # the commit, the branch, the tags, the Release and .github/release.json
+      contents: read        # the commit, the branch, the tags, the Release and .github/shipyard.yml
       pull-requests: read   # the Changelog lines of the PRs since the newest release, for the Release's body
       actions: read         # the build run and its files, which another run of this repo made
       id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
@@ -290,7 +294,8 @@ jobs:
       # The build's files, from the build run on the work branch, when the caller names an artifact. Only the job's own token
       # reads it (`actions: read`), never the release App's, and only this repo's runs are searched. A build run that was run
       # again holds an artifact of the name for each attempt: `shipyard run-artifact` takes the one made last (lib/run-artifact.js),
-      # by its id, never an earlier attempt's. The publish step checks the run is this commit's build on this branch before it
+      # by its id, never an earlier attempt's, or the one the check read (`assets-artifact`), by that id: the publish step then
+      # refuses it unless it is still the one the run made last. The publish step checks the run is this commit's build on this branch before it
       # reads a file. This step may fail and go on: the publish step is told, and refuses before anything is tagged (a download that
       # failed partway, or a newest artifact that has expired, is refused the same way), naming the artifact.
       - name: Download the build's files
@@ -302,7 +307,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ inputs.assets }}-${{ inputs.tag }}
           BUILD_RUN: ${{ inputs.build-run }}
-        run: node shipyard/bin/shipyard run-artifact --run "$BUILD_RUN" --name "$ARTIFACT" --dir "$RUNNER_TEMP/prerelease-assets"
+          ASSETS_ARTIFACT: ${{ inputs.assets-artifact }}
+        run: |
+          args=(--run "$BUILD_RUN" --name "$ARTIFACT" --dir "$RUNNER_TEMP/prerelease-assets")
+          [ -n "$ASSETS_ARTIFACT" ] && args+=("--id=$ASSETS_ARTIFACT")
+          node shipyard/bin/shipyard run-artifact "${args[@]}"
 
       # Inputs reach the command as environment, never as shell text.
       - name: Make the tag and the Release
@@ -323,10 +332,12 @@ jobs:
           ASSETS_DIR: ${{ runner.temp }}/prerelease-assets
           BUILD_WORKFLOW: ${{ inputs.build-workflow }}
           BUILD_RUN: ${{ inputs.build-run }}
+          ASSETS_ARTIFACT: ${{ inputs.assets-artifact }}
           DOWNLOAD: ${{ steps.download.outcome }}
         run: |
           args=(--step publish --commit "$COMMIT" --branch "$BRANCH" --version "$VERSION" --pre "$PRE" --approvers "$APPROVERS" --tag-prefix "$TAG_PREFIX" --tag "$TAG")
           [ -n "$PRODUCT" ] && args+=("--product=$PRODUCT")
           [ -n "$ASSETS" ] && args+=("--assets=$ASSETS" "--assets-dir=$ASSETS_DIR" "--build-workflow=$BUILD_WORKFLOW" "--build-run=$BUILD_RUN")
+          [ -n "$ASSETS" ] && [ -n "$ASSETS_ARTIFACT" ] && args+=("--assets-artifact=$ASSETS_ARTIFACT")
           [ -n "$ASSETS" ] && [ "$DOWNLOAD" != "success" ] && args+=(--assets-failed)
           node shipyard/bin/shipyard prerelease "${args[@]}"
