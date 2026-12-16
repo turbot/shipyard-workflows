@@ -552,6 +552,10 @@
           "contents": "read",
           "id-token": "write"
         },
+        "candidate-terraform-provider": {
+          "contents": "read",
+          "id-token": "write"
+        },
         "check": {
           "contents": "read",
           "id-token": "write",
@@ -699,6 +703,11 @@
           "id-token": "write",
           "pull-requests": "read"
         },
+        "ship-terraform-provider": {
+          "contents": "read",
+          "id-token": "write",
+          "pull-requests": "read"
+        },
         "shipped": {
           "actions": "write",
           "contents": "read",
@@ -781,6 +790,34 @@
           "id-token": "write",
           "pull-requests": "read"
         }
+      }
+    },
+    "terraform-provider-candidate.yml": {
+      "inputs": [
+        "ref"
+      ],
+      "secrets": [],
+      "jobs": {
+        "find": {
+          "id-token": "write"
+        },
+        "results": {
+          "contents": "read"
+        }
+      }
+    },
+    "terraform-provider-ship.yml": {
+      "inputs": [],
+      "secrets": [],
+      "jobs": {
+        "build": {
+          "contents": "read",
+          "pull-requests": "read"
+        },
+        "find": {
+          "id-token": "write"
+        },
+        "sign": {}
       }
     }
   }

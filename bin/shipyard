@@ -39,6 +39,7 @@ const STEPS = {
   'cli-results': () => require('../lib/cli-results-command'),
   'linux-binaries': () => require('../lib/linux-binaries-command'),
   'npm-files': () => require('../lib/npm-files-command'),
+  'terraform-files': () => require('../lib/terraform-files-command'),
   'npm-publish': () => require('../lib/npm-publish-command'),
   'config-check': () => require('../lib/config-command'),
   route: () => require('../lib/route-command'),

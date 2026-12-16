@@ -34,7 +34,8 @@
 #                                       here after it and re-judges `shipyard/release`; a record that succeeded started it, and it does not
 #   dispatch `gate`                     the release gate (release-gate.yml), on `main`
 #   dispatch `ask`                      the Slack ask (ask.yml), on the default branch
-#   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml; an npm package's, npm-package-ship.yml), then
+#   push to a release branch            ship by kind (a go-cli's, go-cli-ship.yml; an npm package's, npm-package-ship.yml; a Terraform
+#                                       provider's, terraform-provider-ship.yml, which builds with no key and signs in `release`), then
 #                                       tag (tag.yml), then the merge-back
 #                                       (merge-back.yml), a go-cli's Homebrew formula (homebrew.yml), the changelog page, the
 #                                       announcement (announce.yml) and the repo's `test-shipped.yml`
@@ -132,8 +133,8 @@
 # Each job asks only for what the workflow it calls needs; the workflow-level grant is none, so a job that named none would get
 # none. The secrets come by name, never `secrets: inherit`, and a secret a repo lacks arrives empty; each job passes on only the
 # one its workflow reads. Each job that enters an environment (the ask and the after-ship report, `slack`; the gate, the tag, the merge-back, a
-# prerelease, a `/prepare-again` request, the release check, the placing of a release branch and an npm package's ship, whose publish job
-# is in it, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
+# prerelease, a `/prepare-again` request, the release check, the placing of a release branch, an npm package's ship, whose publish job
+# is in it, and a Terraform provider's ship, whose sign job is in it, `release`) carries an allow-list `if:`: a `push` or a `workflow_dispatch` on the branch the environment allows,
 # started by the record's own token (`github-actions[bot]`), the fleet's Apps or a person, never another bot. The bots are named
 # by user ID (`github.actor_id`; `ACTOR_IDS` in lib/openers.js holds the IDs), so a renamed App needs no change here and an
 # account that takes an old login is not trusted. A run that is run again is run again by the account that started it or by a
@@ -168,6 +169,12 @@ on:
         required: false
       WEB_BUILDS_APP_PRIVATE_KEY:
         description: The web builds App key, for a docs site's preview and publish (docs/release-apps.md). No flow of this file reads it yet.
+        required: false
+      TERRAFORM_PROVIDER_GPG_PRIVATE_KEY:
+        description: A Terraform provider's signing key, from the caller's `release` environment only (README, "A Terraform provider"). Only the `ship-terraform-provider` job passes it on, to the `sign` job of terraform-provider-ship.yml. Optional, so a caller on the older fixed file, which passes none, still runs.
+        required: false
+      TERRAFORM_PROVIDER_GPG_PASSPHRASE:
+        description: The passphrase of that key, from the caller's `release` environment only. Passed on as the key is.
         required: false
 
 permissions: {}
@@ -861,6 +868,26 @@ jobs:
       # The version the release PR's branch names, which the route step read (`candidate-version`).
       version: ${{ needs.route.outputs.candidate-version }}
 
+  # A Terraform provider's unit tests (TF_ACC empty) and a snapshot of every target, checked against the Registry's names (#1211).
+  candidate-terraform-provider:
+    name: candidate
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'record')
+      && needs.route.outputs.candidate == 'terraform-provider'
+      && (needs.route.outputs.test == '' || needs.route.outputs.test == 'done')
+      && github.event.inputs.action != 'recheck'
+      && (github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request'
+      && startsWith(github.event.pull_request.head.ref, 'release/')
+      && github.event.pull_request.head.repo.full_name == github.repository))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/terraform-provider-candidate.yml
+    with:
+      ref: ${{ needs.route.outputs.head }}
+
   # The release check of a PR into a release branch, on its own event or a review of it. Such a run cannot enter the `release`
   # environment, so it cannot read the approver team, and it reads no `/level`: it starts the router's `check` action on the PR's base
   # branch (`main` or `main-<x.y>`) with the run's own token, as a `/level` does (lib/comment-command.js), and that run, the job
@@ -1029,7 +1056,7 @@ jobs:
 
   record:
     name: record
-    needs: [route, candidate-go-cli, candidate-go-library, candidate-npm-package, check-start]
+    needs: [route, candidate-go-cli, candidate-go-library, candidate-npm-package, candidate-terraform-provider, check-start]
     # After the candidate, or alone on a review (the candidate is skipped then, and a skipped job would skip this one without
     # `!cancelled()`). A candidate that failed to run stops the record, and a repo Shipyard has no candidate build for runs no
     # record (the route job's warning says why: `record-note`). After the start of the check too: the record waits for that run's
@@ -1058,6 +1085,7 @@ jobs:
       && (needs.candidate-go-cli.result == 'success'
       || needs.candidate-go-library.result == 'success'
       || needs.candidate-npm-package.result == 'success'
+      || needs.candidate-terraform-provider.result == 'success'
       || (needs.route.outputs.candidate == 'test' && needs.route.outputs.test == 'done' && needs.route.outputs.test-run != ''))))
     permissions:
       contents: write        # mark the release PR ready for review, or back to a draft; the record commits nothing
@@ -1386,6 +1414,30 @@ jobs:
       id-token: write
     uses: ./.github/workflows/npm-package-ship.yml
 
+  # A Terraform provider's ship (#1211): its `build` job builds the release at the merge with goreleaser, with a read-only token, no
+  # environment and no key, and checks its files carry the Registry's names; its `sign` job, which checks out nothing and runs none of
+  # the repo's code, enters the `release` environment and signs the SHA256SUMS with the provider's key, and the tag job attaches every
+  # file with the signature. Only a Terraform provider's push runs it (the route job's `ship-kind`), and it is the only job here that
+  # is passed the two signing secrets. As its sign job is in `release`, it carries the tag job's actor check.
+  ship-terraform-provider:
+    name: ship
+    needs: route
+    if: >-
+      contains(fromJSON(needs.route.outputs.flows), 'ship')
+      && needs.route.outputs.ship-kind == 'terraform-provider'
+      && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/main-'))
+      && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
+      && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/terraform-provider-ship.yml
+    secrets:
+      TERRAFORM_PROVIDER_GPG_PRIVATE_KEY: ${{ secrets.TERRAFORM_PROVIDER_GPG_PRIVATE_KEY }}
+      TERRAFORM_PROVIDER_GPG_PASSPHRASE: ${{ secrets.TERRAFORM_PROVIDER_GPG_PASSPHRASE }}
+
   # A service, docs site or Shipyard-kind repo's own deploy (#961): `.github/workflows/ship.yml` on the pushed release branch, for a
   # repo that owns neither ship nor tag (the route job's `ship-hook` flow). `shipyard ship-hook` takes a run of that file at the
   # merge commit that passed or is still running, else starts one on the branch with this job's own token, and waits up to 120
@@ -1463,12 +1515,13 @@ jobs:
           node shipyard/bin/shipyard ship-hook --branch "$BRANCH" --sha "$SHA" --out "$GITHUB_OUTPUT"
 
   # Enters the `release` environment, which allows `main` and `main-<x.y>` only. A Go CLI tags only once its ship job passed, an npm
-  # package once its `ship-npm-package` job published it, with the packed `.tgz`, and a repo with the ship hook once its `ship-hook` job
+  # package once its `ship-npm-package` job published it, with the packed `.tgz`, a Terraform provider once its `ship-terraform-provider`
+  # job signed it, with every file and the signature, and a repo with the ship hook once its `ship-hook` job
   # passed, with the files that run uploaded; a Go library, whose tag is the publish, tags at the merge. The merge-back is the job
   # below, so a failed merge-back never fails this one.
   tag:
     name: tag
-    needs: [route, ship, ship-npm-package, ship-hook]
+    needs: [route, ship, ship-npm-package, ship-terraform-provider, ship-hook]
     if: >-
       !cancelled()
       && needs.route.result == 'success'
@@ -1478,7 +1531,7 @@ jobs:
       && (github.actor_id == '340042353' || github.actor_id == '340045443' || github.actor_id == '41898282' || !endsWith(github.actor, '[bot]'))
       && (github.triggering_actor == github.actor || !endsWith(github.triggering_actor, '[bot]'))
       && (needs.route.outputs.tag-signal == 'merge'
-      || (needs.route.outputs.tag-signal == 'ship-job' && (needs.ship.result == 'success' || needs.ship-npm-package.result == 'success' || needs.ship-hook.result == 'success')))
+      || (needs.route.outputs.tag-signal == 'ship-job' && (needs.ship.result == 'success' || needs.ship-npm-package.result == 'success' || needs.ship-terraform-provider.result == 'success' || needs.ship-hook.result == 'success')))
     permissions:
       contents: read
       pull-requests: read
@@ -1487,9 +1540,9 @@ jobs:
     uses: ./.github/workflows/tag.yml
     with:
       signal: ${{ needs.route.outputs.tag-signal }}
-      # The ship job's result that lets it tag: an npm package's `ship-npm-package` job's, the `ship-hook` job's with the hook, else the
-      # Go CLI's `ship` job's.
-      ship-result: ${{ needs.route.outputs.tag-signal == 'ship-job' && (needs.route.outputs.ship-kind == 'npm-package' && needs.ship-npm-package.result || contains(fromJSON(needs.route.outputs.flows), 'ship-hook') && needs.ship-hook.result || needs.ship.result) || '' }}
+      # The ship job's result that lets it tag: an npm package's `ship-npm-package` job's, a Terraform provider's `ship-terraform-provider`
+      # job's, the `ship-hook` job's with the hook, else the Go CLI's `ship` job's.
+      ship-result: ${{ needs.route.outputs.tag-signal == 'ship-job' && (needs.route.outputs.ship-kind == 'npm-package' && needs.ship-npm-package.result || needs.route.outputs.ship-kind == 'terraform-provider' && needs.ship-terraform-provider.result || contains(fromJSON(needs.route.outputs.flows), 'ship-hook') && needs.ship-hook.result || needs.ship.result) || '' }}
       floating-major: ${{ needs.route.outputs.floating-major == 'true' }}
       merge-back: false
       product: ${{ needs.route.outputs.product }}

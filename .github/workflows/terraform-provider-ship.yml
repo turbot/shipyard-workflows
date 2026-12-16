@@ -1,0 +1,351 @@
+# The ship of a Terraform provider (README, "A Terraform provider"): at the merge of a release PR, the `build` job builds the release
+# with goreleaser at the merge commit, the version set from the release PR and signing and publishing skipped, checks it holds the
+# files registry.terraform.io reads (`shipyard terraform-files`), and uploads them. The `sign` job then signs the SHA256SUMS in the
+# `release` environment and uploads every file with its `.sig` as the artifact the tag job attaches to the GitHub Release (tag.yml,
+# input `assets`), which it makes a draft, fills and then publishes. The Registry reads the published Release.
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to
+# .github/workflows/ in turbot/shipyard-workflows, and every repo calls that copy at
+# `v<major>` (`v0`), the tag each release moves to its own commit.
+#
+# The router runs it as the `ship` job of a push to main or main-<x.y> for a repo of kind terraform-provider, then the tag job. The
+# repo's own part is its goreleaser file (zips named `<name>_<version>_<os>_<arch>.zip`, `<name>_<version>_SHA256SUMS` and the
+# manifest from `terraform-registry-manifest.json`) and its name, `terraform-provider-<type>`.
+#
+# The `build` job runs the repo's code (its goreleaser file and hooks) with a read-only token, no environment, no key and no OIDC
+# token. The `sign` job holds the signing key, which lives only in the repo's `release` environment and reaches this workflow only
+# because the fixed caller passes it by name (docs/release-apps.md); it is the one job that reads the two secrets. It checks out
+# nothing, runs none of the repo's code and no action but the download and upload of this run's artifacts, restores no cache, and
+# uses the runner's own gpg: it checks the SHA256SUMS lists exactly the files `build` uploaded, with their hashes, imports the key into
+# a GNUPGHOME of its own, makes a binary detached signature, verifies it and deletes the GNUPGHOME. goreleaser is one exact version,
+# installed with `go install`, which checks it against Go's checksum database (sum.golang.org), never goreleaser's own checksums file.
+#
+# The job reads the version from the release PR that merged as this commit (`shipyard release-version`): never from a tag, which is
+# made last. A push that is no release builds, signs and uploads nothing, and the tag job finds no artifact and tags nothing. A
+# version with a prerelease suffix stops here: a provider ships full releases only until prereleases follow (#1211).
+# Nothing a caller passes is put into a shell line: each input reaches a step as an environment variable and is checked there.
+
+name: Terraform provider ship
+
+on:
+  workflow_call:
+    inputs:
+      automation-logins:
+        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
+        type: string
+        required: false
+        default: ''
+      automation-ids:
+        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. Given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
+        type: string
+        required: false
+        default: ''
+      tag-prefix:
+        description: The prefix of the repo's release tags.
+        type: string
+        default: v
+      goreleaser-version:
+        description: The goreleaser version to install with `go install` (checked against Go's checksum database), one exact version such as v2.20.3. Never `latest` nor a range. It is a version at least 14 days old.
+        type: string
+        default: v2.20.3
+      goreleaser-config:
+        description: The goreleaser file, relative to the repo.
+        type: string
+        default: .goreleaser.yml
+      artifact:
+        description: The name of the artifact the signed files are uploaded as. The tag job's `assets` input names the same.
+        type: string
+        default: release-assets
+    secrets:
+      TERRAFORM_PROVIDER_GPG_PRIVATE_KEY:
+        description: The provider's GPG signing key, ASCII-armored, from the repo's `release` environment only (README, "A Terraform provider"). Only the `sign` job reads it.
+        required: false
+      TERRAFORM_PROVIDER_GPG_PASSPHRASE:
+        description: The passphrase of that key, from the repo's `release` environment only. Only the `sign` job reads it.
+        required: false
+    outputs:
+      release:
+        description: true when the push is the merge of a release PR and its files were built and signed, false when the push is no release.
+        value: ${{ jobs.build.outputs.release }}
+      tag:
+        description: The release's tag, when release is true.
+        value: ${{ jobs.build.outputs.tag }}
+      version:
+        description: The release's version, when release is true.
+        value: ${{ jobs.build.outputs.version }}
+
+permissions: {}
+
+jobs:
+  # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable workflow, which is the commit of shipyard to run.
+  # Only this job asks for a token, and it runs none of the repo's code.
+  find:
+    name: find
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write       # learn which commit of this workflow is running (job_workflow_sha)
+    outputs:
+      sha: ${{ steps.self.outputs.sha }}
+    steps:
+      - name: Check the inputs
+        shell: bash
+        env:
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          GORELEASER_VERSION: ${{ inputs.goreleaser-version }}
+          CONFIG: ${{ inputs.goreleaser-config }}
+          ARTIFACT: ${{ inputs.artifact }}
+        run: |
+          fail() { echo "::error title=Terraform provider ship::$1"; exit 2; }
+          [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
+          [[ "$GORELEASER_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'goreleaser-version is one exact version, such as v2.20.3'
+          [[ "$CONFIG" =~ ^[A-Za-z0-9._/-]+$ && "$CONFIG" != -* && "$CONFIG" != /* && "$CONFIG" != *..* ]] || fail 'goreleaser-config must be a path inside the repo'
+          [[ "$ARTIFACT" =~ ^[A-Za-z0-9._-]{1,80}$ ]] || fail 'artifact is a name of letters, digits, dot, underscore and hyphen'
+          [[ "${GITHUB_REPOSITORY#*/}" =~ ^terraform-provider-[a-z0-9][a-z0-9-]*$ ]] || fail 'the repo is not named terraform-provider-<type>, lower case, the name the Terraform Registry takes'
+
+      - name: Find this workflow's commit
+        id: self
+        shell: bash
+        run: |
+          node - <<'JS'
+          (async () => {
+            const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            if (!url) throw new Error('no OIDC token: the caller must grant id-token: write');
+            const res = await fetch(`${url}&audience=shipyard`, {
+              headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!res.ok) throw new Error(`OIDC token request answered ${res.status}`);
+            const { value } = await res.json();
+            const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString());
+            const ref = String(claims.job_workflow_ref);
+            if (!ref.startsWith('turbot/shipyard-workflows/.github/workflows/terraform-provider-ship.yml@')) {
+              throw new Error('this workflow must run as turbot/shipyard-workflows terraform-provider-ship.yml');
+            }
+            if (!/^[0-9a-f]{40}$/.test(claims.job_workflow_sha)) throw new Error('job_workflow_sha is not a commit');
+            require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, `sha=${claims.job_workflow_sha}\n`);
+          })().catch((e) => {
+            console.log(`::error title=Terraform provider ship::${e.message}`);
+            process.exit(2);
+          });
+          JS
+
+  build:
+    name: build
+    needs: find
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read        # the merge commit, and this workflow's own commit
+      pull-requests: read   # the release PR the merge commit belongs to
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out shipyard at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turbot/shipyard-workflows
+          ref: ${{ needs.find.outputs.sha }}
+          path: shipyard
+          persist-credentials: false
+
+      # The version is the release PR's, found from the merge commit. A push that is no release says so, and the steps below skip.
+      - name: Find the version
+        id: version
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
+          AUTOMATION_IDS: ${{ inputs.automation-ids }}
+        run: node shipyard/bin/shipyard release-version --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS"
+
+      # Before any of the repo's code runs: a provider ships full releases only, so a version with a suffix stops here.
+      - name: Check the version
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || { echo "::error title=Terraform provider ship::the release version is not three plain numbers such as 1.2.3: a provider ships full releases only. Nothing was built or signed"; exit 1; }
+
+      # The merge commit of the release PR, with no credentials left in the checkout: the repo's own code runs from here on.
+      - name: Check out the repo at the merge
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No module or build cache: a release build reads none.
+      - name: Set up Go
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: caller/go.mod
+          cache: false
+
+      - name: Install goreleaser
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          GORELEASER_VERSION: ${{ inputs.goreleaser-version }}
+          GOBIN: ${{ runner.temp }}/goreleaser-bin
+          GOFLAGS: ''
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ''
+          GONOSUMCHECK: ''
+          GOPRIVATE: ''
+          GONOPROXY: ''
+          GOINSECURE: ''
+          GOTOOLCHAIN: auto
+        run: |
+          go install "github.com/goreleaser/goreleaser/v2@$GORELEASER_VERSION"
+          # The module version the binary was built from, as Go recorded it.
+          installed="$(go version -m "$GOBIN/goreleaser" | awk '$1 == "mod" { print $3; exit }')"
+          [ "$installed" = "$GORELEASER_VERSION" ] || { echo "::error title=Terraform provider::goreleaser is ${installed:-of no known version}, and the release needs $GORELEASER_VERSION"; exit 1; }
+          echo "$GOBIN" >> "$GITHUB_PATH"
+
+      # A repo that vendors its modules builds from vendor/ and downloads nothing; one that does not downloads them first, with a few tries.
+      - name: Download the Go modules
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: caller
+        run: |
+          [ ! -f vendor/modules.txt ] || { echo 'The modules are vendored: the build reads vendor/.'; exit 0; }
+          n=1
+          until go mod download; do
+            if [ "$n" -ge 4 ]; then echo "::error title=Terraform provider ship::the Go modules could not be downloaded after $n tries"; exit 1; fi
+            sleep "$((5 * n))"; n=$((n + 1))
+          done
+
+      # The version is set from the release PR, and nothing is signed or published. The tag does not exist yet, so goreleaser is told the
+      # tag it would build, and skips the check that the commit carries it.
+      - name: Build the release
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        working-directory: caller
+        env:
+          GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}
+          CONFIG: ${{ inputs.goreleaser-config }}
+          TF_ACC: ''
+        run: goreleaser release --clean --skip=publish,sign,announce,validate --config "$CONFIG"
+
+      # Each zip, the manifest and the SHA256SUMS, named as the Registry reads them, and the sums matching the files. The sign job checks
+      # the sums again, for the repo's code ran in this job.
+      - name: Check and keep the release files
+        if: ${{ steps.version.outputs.release == 'true' }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node shipyard/bin/shipyard terraform-files --dist caller/dist --name "${GITHUB_REPOSITORY#*/}" --version "$VERSION" --manifest caller/terraform-registry-manifest.json --out "$RUNNER_TEMP/release"
+
+      # Unsigned, under a name of its own: the tag job attaches only the artifact the sign job uploads.
+      - name: Upload the unsigned files
+        if: ${{ steps.version.outputs.release == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ format('{0}-unsigned', inputs.artifact) }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The one job that reads the signing key. It is in the `release` environment, which allows `main` and `main-<x.y>`, and it checks out
+  # nothing, restores no cache and runs no action but the download and upload of this run's artifacts: only the runner's own bash,
+  # sha256sum and gpg touch the files.
+  sign:
+    name: sign
+    needs: [find, build]
+    if: ${{ needs.build.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions: {}
+    steps:
+      - name: Check the branch
+        shell: bash
+        run: |
+          if ! [[ "$GITHUB_REF" =~ ^refs/heads/main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            echo "::error title=Terraform provider ship::a provider is signed only on main or main-<x.y>, and this run is on another ref. Nothing was signed"
+            exit 1
+          fi
+
+      - name: Download the unsigned files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ format('{0}-unsigned', inputs.artifact) }}
+          path: ${{ runner.temp }}/release
+
+      # The sums file is the one of this release, by name, and lists exactly the files downloaded beside it, each once, with a hash that
+      # matches: what is signed is what the Release carries, and nothing else.
+      - name: Check the SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error title=Terraform provider ship::$1. Nothing was signed"; exit 1; }
+          cd "$RUNNER_TEMP/release"
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail 'the release version is not three plain numbers'
+          sums="${GITHUB_REPOSITORY#*/}_${VERSION}_SHA256SUMS"
+          [ -f "$sums" ] || fail "the build uploaded no $sums"
+          listed=()
+          n=0
+          while IFS= read -r line || [ -n "$line" ]; do
+            n=$((n + 1))
+            [ -n "${line//[[:space:]]/}" ] || continue
+            [[ "$line" =~ ^[0-9a-f]{64}\ [\ *]([A-Za-z0-9._+@=~-]{1,255})$ ]] || fail "line $n of the SHA256SUMS is not a sha256sum line of a plain file name"
+            listed+=("${BASH_REMATCH[1]}")
+          done < "$sums"
+          [ "${#listed[@]}" -gt 0 ] || fail 'the SHA256SUMS lists no file'
+          want="$(printf '%s\n' "${listed[@]}" | LC_ALL=C sort)"
+          [ "$want" = "$(printf '%s\n' "${listed[@]}" | LC_ALL=C sort -u)" ] || fail 'the SHA256SUMS lists a file twice'
+          # No GNU-only find options (-printf, -quit): the same script runs on a Mac, where the test runs it, and on the runner.
+          have="$(find . -maxdepth 1 -type f ! -name "$sums" -print | sed 's|^\./||' | LC_ALL=C sort)"
+          [ -z "$(find . -mindepth 1 ! -type f -print | sed -n 1p)" ] || fail 'the build uploaded something that is not a plain file'
+          [ "$want" = "$have" ] || fail 'the SHA256SUMS does not list exactly the files the build uploaded'
+          sha256sum --check --strict --quiet "$sums" || fail 'a file does not match its hash in the SHA256SUMS'
+          echo "sums=$sums" >> "$GITHUB_ENV"
+
+      # The key is imported into a GNUPGHOME of this step's own, used once and deleted, whatever the step comes to. The signature is
+      # binary (no --armor), as the Registry reads it, and is verified before it is kept.
+      - name: Sign the SHA256SUMS
+        shell: bash
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.TERRAFORM_PROVIDER_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.TERRAFORM_PROVIDER_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error title=Terraform provider ship::$1. Nothing was signed"; exit 1; }
+          [ -n "$GPG_PRIVATE_KEY" ] || fail 'the release environment holds no TERRAFORM_PROVIDER_GPG_PRIVATE_KEY, or the fixed shipyard-release.yml does not pass it (README, "A Terraform provider")'
+          [ -n "$GPG_PASSPHRASE" ] || fail 'the release environment holds no TERRAFORM_PROVIDER_GPG_PASSPHRASE, or the fixed shipyard-release.yml does not pass it'
+          GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/gnupg.XXXXXX")"
+          export GNUPGHOME
+          trap 'gpgconf --kill all > /dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT
+          chmod 700 "$GNUPGHOME"
+          cd "$RUNNER_TEMP/release"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --no-tty --quiet --import || fail 'the signing key could not be imported'
+          keys="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "sec" { n++ } END { print n + 0 }')"
+          [ "$keys" = 1 ] || fail "the signing secret holds $keys secret keys, and the release takes exactly one"
+          fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          [[ "$fpr" =~ ^[0-9A-F]{40}$ ]] || fail 'the signing key has no fingerprint gpg could read'
+          printf '%s' "$GPG_PASSPHRASE" | gpg --batch --no-tty --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$fpr" --output "$sums.sig" --detach-sign "$sums" || fail 'gpg could not sign the SHA256SUMS'
+          gpg --batch --no-tty --status-fd 1 --verify "$sums.sig" "$sums" > "$RUNNER_TEMP/verify.status" 2> /dev/null || fail 'the signature does not verify'
+          grep -q "^\[GNUPG:\] VALIDSIG $fpr " "$RUNNER_TEMP/verify.status" || fail 'the signature is not by the signing key'
+          echo "Signed $sums with the key $fpr."
+
+      # Every file the Release carries: the zips, the manifest, the SHA256SUMS and its signature.
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 14
