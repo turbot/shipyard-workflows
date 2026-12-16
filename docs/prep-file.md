@@ -451,7 +451,7 @@ A level above the floor passes: a repo may call a release a minor for a reason o
 | `prs[].number` | Each PR in the range. |
 | `flags[].id` | Each read-first flag. A range that changes who must approve releases has `approval-rule-changed`: answer it by saying which rule later releases use; the page says so itself. A raised caller need has one, `caller-needs-<workflow>-<kind>-<name>` (see [What callers must give](#what-callers-must-give)). |
 | `product` | Optional. The product's display name, `product` in its config (`.github/shipyard.yml`). |
-| `kind` | Optional. What the repo is, `kind` in its `.github/shipyard.yml` (`go-cli`, `go-library`, `service`, `docs-site`, `shipyard`, `plugin` or `npm-package`). `infrastructure-refused` reads it: only a `service` may use the `Infrastructure` label. |
+| `kind` | Optional. What the repo is, `kind` in its `.github/shipyard.yml` (`go-cli`, `go-library`, `service`, `docs-site`, `shipyard`, `plugin`, `npm-package` or `mod`). `infrastructure-refused` reads it: only a `service` may use the `Infrastructure` label. |
 | `changelogPage` | Optional. `true` when its config names a changelog page (`announce.page`); absent when it names none. `infrastructure-refused` reads it: a repo with a changelog page may not use the `Infrastructure` label. |
 | `audience` | Optional. Whom the release is for, `audience` in its config: `visitors`, `customers` or `repos`. The page's What changes heading names them. |
 | `profile` | Optional. `light` when its config says `"profile": "light"` ([Light releases](how-we-release.md#light-releases)): the release has no prep file, and the facts are all its page and its GitHub Release are made from. Absent for a full release. |

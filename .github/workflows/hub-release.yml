@@ -3,6 +3,9 @@
 # and no `release` environment, so its `shipyard/release` check, its tag, its GitHub Release, its Shipped comment, its merge-back
 # and its `release/<version>` branch are made here.
 #
+# A hub mod (`kind: mod`, a Tailpipe, Powerpipe, Steampipe or Flowpipe mod) is released the same way: wherever this file says plugin, a repo of
+# either kind is meant, and every step checks the repo's config on `main` says one of the two (`--kind plugin,mod`).
+#
 # Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in
 # turbot/shipyard-workflows, and the one caller, turbot/shipyard's own `hub-release.yml`, calls that copy at `v0`, the tag
 # each Shipyard release moves to its own commit. So the hub App's key only ever runs code a person approved in a release,
@@ -35,7 +38,10 @@
 #          release PR done (or held, when its page was refused or its release data cannot be read), so the poll moves on to the repo's next release. It checks out no
 #          file of the plugin repo. It reads with a read-only token for the plugin repo; the site token (contents and pull requests
 #          write, for the one site repo in the caller's org) reaches only the page step; the plugin write token (issues and pull
-#          requests write, for that repo alone) reaches only the post and the comments. A token the App cannot make, or an empty
+#          requests write, for that repo alone) reaches only the post, the hub rebuild's start (to write its marker first) and the comments. For a mod whose hub the caller's `hub-refresh`
+#          map names (#1196), a fourth token (the Web Builds App's, `actions: write`, for that hub repo alone) reaches only the step that
+#          starts the hub's rebuild, so the hub lists the new version at once; the done marker waits for it, and a marker on the
+#          release PR, written before the start, keeps a started rebuild from starting again. A token the App cannot make, or an empty
 #          Slack token, is a warning and the job passes: a later poll tries again. A refused page fails its step, and the write
 #          token, the post and the comments still run (`!cancelled()`), so the release is held and never posted twice.
 #   ask    that dispatch with `step: ask` and an open release PR, on `main`, in `hub-release` (#1001): the Slack ask of the PR, as
@@ -54,7 +60,7 @@
 # plugin's code. Each token is the hub App's for the one repo named (`<name>` in the caller's org; the announce job's site token,
 # for the one site repo in the caller's org that the caller's own `site-map` names), with only the permissions
 # the App's manifest grants, and the commands refuse a repo whose `release_area` is not `pipelings-hub` or whose config on its
-# `main` is not `kind: plugin` (the branch job checks both, then the waiting run, its request and the ref, before its write token
+# `main` is not `kind: plugin` or `kind: mod` (the branch job checks both, then the waiting run, its request and the ref, before its write token
 # is made). The dispatch carries a repo name,
 # a PR number (none for a branch) and a step: the version, the commit, the run and the verdict are read from GitHub, and
 # nothing else a dispatch says is trusted.
@@ -93,6 +99,11 @@ on:
         type: string
         required: false
         default: ''
+      hub-refresh:
+        description: "How a mod's hub rebuilds at once when the mod is released, read by the announce job. One line per hub, as <hub> <owner>/<hub repo> <workflow file> [<input>] (the hub is powerpipe or flowpipe, the hub repo in the caller's org): the job starts that workflow with the mod as github.com/<owner>/<name> as that input, or with no inputs when the line names none. Blank lines and lines starting # are skipped. A hub with no line is listed at its next scheduled rebuild. The hub rebuild is started with the Web Builds App, not the hub App, so the hub App needs no actions write."
+        type: string
+        required: false
+        default: ''
       ask-channels:
         description: "Where a plugin's release PR is asked about in Slack, read by the poll and the ask job. One line per plugin family, as <repo-name prefix> <channel> (the prefix ends with -, the channel is a name such as #releases or an id). Blank lines and lines starting # are skipped. Left empty, no ask is started. The approvers are the SHIPYARD_APPROVERS variable of the hub-release environment."
         type: string
@@ -104,6 +115,9 @@ on:
         required: false
       RELEASE_APP_PRIVATE_KEY:
         description: The hub release App's key, passed by name as the secret of the same name. Its value comes from the caller's hub-release environment, which only main can use, and only the gate, tag, branch, announce and ask jobs' token steps read it.
+        required: false
+      WEB_BUILDS_APP_PRIVATE_KEY:
+        description: "The Web Builds App's key (actions write alone, the App docs-preview and docs-publish use to start a site's workflows), passed by name as the secret of the same name, with its client id the variable WEB_BUILDS_APP_CLIENT_ID of the caller's hub-release environment. Only the announce job's hub token step reads it, to start a mod's hub rebuild; without it, or where the App is not installed on the hub repo, the rebuild is a warning and a later poll tries again."
         required: false
       SHIPYARD_SLACK_BOT_TOKEN:
         description: The Slack bot token that posts a plugin release's #releases line and its approvers' ask, passed by name as the secret of the same name. Only the announce job's post step and the ask job's ask step read it; without it the post is a warning and a later poll tries again, and the ask fails and names it.
@@ -458,7 +472,7 @@ jobs:
           if [[ -n "$ARMED_LABEL" ]]; then args+=(--armed-label "$ARMED_LABEL"); fi
           if [[ -n "$CHANGELOG" ]]; then args+=(--changelog "$CHANGELOG"); fi
           if [[ -n "$RUN" ]]; then args+=(--release-run "$RUN"); fi
-          node shipyard/bin/shipyard release-gate --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --area pipelings-hub --kind plugin \
+          node shipyard/bin/shipyard release-gate --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --area pipelings-hub --kind plugin,mod \
             --pr "$PR" --results "$RUNNER_TEMP/results/results.json" --dir candidate "${args[@]}"
 
   tag:
@@ -572,7 +586,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.read.outputs.token }}
           RELEASE_TOKEN: ${{ steps.write.outputs.token }}
         run: |
-          node shipyard/bin/shipyard tag --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" --area pipelings-hub --kind plugin --merge-back auto
+          node shipyard/bin/shipyard tag --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" --area pipelings-hub --kind plugin,mod --merge-back auto
 
   branch:
     name: branch
@@ -665,9 +679,9 @@ jobs:
           permission-contents: read
           permission-actions: read
 
-      # Before the write token is made: the repo's release_area is pipelings-hub and the config on its main says kind: plugin
+      # Before the write token is made: the repo's release_area is pipelings-hub and the config on its main says kind: plugin or mod
       # (lib/hub-due.js `checkHubRepo`, the check the gate and the tag make).
-      - name: Check the repo is a hub plugin
+      - name: Check the repo is a hub plugin or mod
         shell: bash
         env:
           GITHUB_TOKEN: ${{ steps.read.outputs.token }}
@@ -680,8 +694,8 @@ jobs:
           const github = createClient({ token: process.env.GITHUB_TOKEN, apiUrl: process.env.GITHUB_API_URL, graphqlUrl: process.env.GITHUB_GRAPHQL_URL });
           const say = (s) => String(s).replace(/[\r\n%]+/g, ' ').slice(0, 600);
           checkHubRepo({
-            github, repo, area: 'pipelings-hub', kind: 'plugin', warn: (w) => console.log(`::warning title=Hub release::${say(w)}`),
-          }).then(() => console.log(`${repo} is a pipelings-hub plugin.`), (e) => {
+            github, repo, area: 'pipelings-hub', kind: 'plugin,mod', warn: (w) => console.log(`::warning title=Hub release::${say(w)}`),
+          }).then((found) => console.log(`${repo} is a pipelings-hub ${found && found.kind === 'mod' ? 'mod' : 'plugin'}.`), (e) => {
             if (e instanceof Refusal) { console.log(`::error title=Hub release::${say(e.message)}. Nothing was placed`); process.exit(1); }
             console.log(`::error title=Hub release::${say(e instanceof GitHubError ? e.message : `the repo could not be checked: ${e && e.message}`)}. Nothing was placed`);
             process.exit(2);
@@ -743,6 +757,7 @@ jobs:
       STEP: ${{ inputs.step }}
       HUB_APP_ID: ${{ inputs.hub-app-id }}
       SITE_MAP: ${{ inputs.site-map }}
+      HUB_REFRESH: ${{ inputs.hub-refresh }}
     steps:
       # Before anything is read or any token made, as in the gate job.
       - name: Check the run and its inputs
@@ -828,7 +843,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.read.outputs.token }}
         run: |
           node shipyard/bin/shipyard hub-announce --output resolve --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" \
-            --area pipelings-hub --kind plugin --app-id "$HUB_APP_ID" --site-map "$SITE_MAP"
+            --area pipelings-hub --kind plugin,mod --app-id "$HUB_APP_ID" --site-map "$SITE_MAP" --hub-refresh "$HUB_REFRESH"
 
       # For the one site repo the map named, in the caller's org, with what a page PR needs. A token that cannot be made (the App
       # not installed on the site) does not fail the job: the page step warns, and the post and the comments still run.
@@ -857,9 +872,9 @@ jobs:
           RELEASE_TOKEN: ${{ steps.site.outputs.token }}
         run: |
           node shipyard/bin/shipyard hub-announce --output page --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" \
-            --area pipelings-hub --kind plugin --app-id "$HUB_APP_ID" --site-map "$SITE_MAP"
+            --area pipelings-hub --kind plugin,mod --app-id "$HUB_APP_ID" --site-map "$SITE_MAP"
 
-      # For the one plugin repo: the post's marker and the "Live in" comments (issues), and the done or held marker on the release
+      # For the one plugin repo: the post's marker, the hub rebuild's marker (written before the start) and the "Live in" comments (issues), and the done or held marker on the release
       # PR (pull requests: GitHub answers 403 to a comment on a PR from a token with pull-requests read, whatever issues write says, so this stays write: #184, workflows/announce.yml). `!cancelled()`: a refused page above must not leave the post and the comments without it. A token that
       # cannot be made (the permission not granted) does not fail the job: the post and the comments warn.
       - name: Make the hub App's write token
@@ -887,7 +902,42 @@ jobs:
           SLACK_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
         run: |
           node shipyard/bin/shipyard hub-announce --output post --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" \
-            --area pipelings-hub --kind plugin --app-id "$HUB_APP_ID"
+            --area pipelings-hub --kind plugin,mod --app-id "$HUB_APP_ID"
+
+      # A mod only, and only when the caller's `hub-refresh` map has a line for the hub the mod is listed on: a token for that one hub
+      # repo, with `actions: write` alone, to start the rebuild. It is the Web Builds App's, never the hub App's: the hub App's key reaches
+      # every plugin and mod repo and stays without actions write. Made after the post, so nothing the hub does can come before the
+      # announcement. A token that cannot be made (the App not installed on the hub repo) does not fail the job: the refresh step warns.
+      - name: Make the Web Builds App's hub token
+        id: hub
+        if: ${{ !cancelled() && steps.where.outputs.refresh == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.WEB_BUILDS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEB_BUILDS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.where.outputs.hub-name }}
+          permission-actions: write
+
+      # Starts the hub's rebuild with the mod as github.com/<owner>/<name>, so the hub lists the new version without waiting for its next scheduled
+      # rebuild. A plugin, or a mod whose hub has no line, has nothing to start and answers done=true; a rebuild already started for the
+      # release (its marker on the release PR) answers done=true and starts none; one started now answers done=started. The step writes
+      # that marker itself, before the start, with MARKER_TOKEN (the hub App's write token) and starts only when the write succeeded:
+      # a rebuild is a production deploy, so no write token or a failed marker write starts nothing. No token or no install is a
+      # warning, done=false, and the comments step writes no done marker, so a later poll tries again. A start GitHub refuses keeps its
+      # record, edited to say so, and is not tried again (done=false for that poll only).
+      - name: Start the hub's rebuild
+        id: refresh
+        if: ${{ !cancelled() && steps.where.outputs.due == 'true' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ steps.read.outputs.token }}
+          RELEASE_TOKEN: ${{ steps.hub.outputs.token }}
+          MARKER_TOKEN: ${{ steps.write.outputs.token }}
+        run: |
+          node shipyard/bin/shipyard hub-announce --output refresh --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" \
+            --area pipelings-hub --kind plugin,mod --app-id "$HUB_APP_ID" --hub-refresh "$HUB_REFRESH"
 
       # "Live in <tag>" on each issue the release closes, then the done marker when the page and the post are done, or the held
       # marker when the page was refused (PAGE_DONE is `refused`) or the release data cannot be read (the resolve step failed with the
@@ -900,9 +950,11 @@ jobs:
           RELEASE_TOKEN: ${{ steps.write.outputs.token }}
           PAGE_DONE: ${{ steps.page.outputs.done }}
           POST_DONE: ${{ steps.post.outputs.done }}
+          REFRESH_DONE: ${{ steps.refresh.outputs.done || 'false' }}
         run: |
           node shipyard/bin/shipyard hub-announce --output comments --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" \
-            --area pipelings-hub --kind plugin --app-id "$HUB_APP_ID" --page-done "$PAGE_DONE" --post-done "$POST_DONE"
+            --area pipelings-hub --kind plugin,mod --app-id "$HUB_APP_ID" --page-done "$PAGE_DONE" --post-done "$POST_DONE" \
+            --refresh-done "$REFRESH_DONE"
 
   ask:
     name: ask
@@ -1013,7 +1065,7 @@ jobs:
           SHIPYARD_SLACK_BOT_TOKEN: ${{ secrets.SHIPYARD_SLACK_BOT_TOKEN }}
         run: |
           rc=0
-          node shipyard/bin/shipyard hub-ask --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" --area pipelings-hub --kind plugin \
+          node shipyard/bin/shipyard hub-ask --repo "$GITHUB_REPOSITORY_OWNER/$REPO" --pr "$PR" --area pipelings-hub --kind plugin,mod \
             --app-id "$HUB_APP_ID" --ask-channels "$ASK_CHANNELS" || rc=$?
           if [ "$rc" -eq 1 ]; then
             echo "::notice title=Hub release::the release PR is not ready to be asked about (see the lines above): a later poll starts the ask again"

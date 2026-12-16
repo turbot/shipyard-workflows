@@ -64,6 +64,10 @@ on:
         description: Read the approver team with a token made from the area's release App, in the caller's `release` environment, so an approver's /level counts. The router sets it on its check on `main` or `main-<x.y>`, the branches that environment admits. False, no token can read the team and no /level counts.
         type: boolean
         default: false
+    outputs:
+      moved:
+        description: The numbers of the release PRs, comma-separated, whose status this run did not write because the base, the release tags or the PR moved while it ran. Empty when it wrote each one. The router starts the check again for them (`check-again`); a repo that calls this workflow from its own file may do the same.
+        value: ${{ jobs.release-check.outputs.moved || jobs.release-check-team.outputs.moved }}
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: The area's release App key, passed by name as the secret of the same name. Its value comes from the caller's release environment. Read only with `read-team`, to make the token that reads the approver team alone.
@@ -79,6 +83,8 @@ jobs:
     name: release-check
     if: ${{ !inputs.read-team }}
     runs-on: ubuntu-latest
+    outputs:
+      moved: ${{ steps.run.outputs.moved }}
     timeout-minutes: 5
     # One run per PR at a time, the newest event last: an older run that read an approval since
     # dismissed must never write its status after a newer one.
@@ -139,6 +145,7 @@ jobs:
 
       # Inputs reach the command as environment, never as shell text.
       - name: Run the release check
+        id: run
         shell: bash
         env:
           SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
@@ -167,6 +174,8 @@ jobs:
     name: release-check
     if: ${{ inputs.read-team }}
     runs-on: ubuntu-latest
+    outputs:
+      moved: ${{ steps.run.outputs.moved }}
     timeout-minutes: 5
     environment: release    # the caller's: RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY, for the team's token alone
     # One run per PR at a time, the newest event last: an older run that read an approval since
@@ -259,6 +268,7 @@ jobs:
 
       # Inputs reach the command as environment, never as shell text.
       - name: Run the release check with the approver team
+        id: run
         shell: bash
         env:
           SHIPYARD_SHA: ${{ steps.self.outputs.sha }}

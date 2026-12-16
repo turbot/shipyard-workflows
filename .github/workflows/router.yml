@@ -21,6 +21,8 @@
 #                                       has none, or the record of a head whose test is done
 #   dispatch `check`                    the release check (release-check.yml), on `main` or `main-<x.y>`, in the `release` environment:
 #                                       the one run that reads the approver team, and so the one that counts a `/level`
+#                                       A check that left a PR's status unwritten because something moved while it ran is started
+#                                       again by check-again, up to three times in a row (#1190)
 #   dispatch `recheck`                  one release PR's check, record and ask again (`args.pr`), on `main` or `main-<x.y>`: a check
 #                                       that failed on an older Shipyard, restarted by a `/recheck` comment (lib/comment-command.js) or a
 #                                       person. The start of the release check on the PR's base (check-start), as on a PR's event; then
@@ -142,7 +144,7 @@
 # base branch instead, by a dispatch made with the run's own token, which a person, the record's token or the fleet can make. The announcement posts to
 # Slack with the org's token and carries the same actors and branch check.
 #
-# A plugin (`kind: plugin`) holds no key and no `release` or `slack` environment: its release gate, tag and merge-back run from
+# A plugin or a mod (`kind: plugin` or `kind: mod`) holds no key and no `release` or `slack` environment: its release gate, tag and merge-back run from
 # turbot/shipyard's `hub-release` workflow. The route job decides no flow for it that needs a key or one of those environments
 # (lib/route.js), its record starts no gate (`gate-workflow` empty) and its release check reads no team (`read-team` empty), so it
 # runs the prep, the cut, the candidate test, the check and the record, and its push to `main` runs nothing here.
@@ -477,9 +479,9 @@ jobs:
           fail() { echo "::error title=Release router::$1"; exit 2; }
           if [[ "$FLOWS" != *'"cut"'* && "$FLOWS" != *'"reship"'* ]]; then exit 0; fi
           kind=$(node shipyard/bin/shipyard kind --dir caller) || fail "could not read the repo's kind, so no flow runs: the line above says why"
-          if [[ "$kind" == plugin ]]; then
+          if [[ "$kind" == plugin || "$kind" == mod ]]; then
             { echo 'branch-by=app'; echo 'plugin=true'; } >> "$GITHUB_OUTPUT"
-            echo "A plugin's release branch is placed by turbot/shipyard's hub-release workflow: the cut asks for it and waits."
+            echo "A hub plugin's or mod's release branch is placed by turbot/shipyard's hub-release workflow: the cut asks for it and waits."
             exit 0
           fi
           missing=()
@@ -944,6 +946,54 @@ jobs:
       # To make the token that reads the approver team; its value is the release environment's.
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
+  # The release check again, for a PR the check above did not write a status for because the base, the release tags or the PR moved
+  # while it ran. The check then writes no pass (a stale one must never stand) and counts on the run that move started; but a move
+  # by the Actions token (the record's write of the PR body, the ask's comment) starts no run, so nothing came and the release
+  # waited for good (#1190). The check reports the PRs it left (`moved`), and this job starts it again on the same base branch, as
+  # the start of a release PR's check does, with the number of this restart in `args.again`. At most three restarts in a row: past
+  # that the PR is changing faster than a check runs, each change by a person starts its own run, and the record's wait starts the
+  # check once more (record.yml, `check-workflow`) before it names the stall. A check that wrote each status starts nothing. It
+  # runs after a check that failed too: the check judges every open release PR, so a rule that fails for another PR ends the job with
+  # failure while the PR that moved still has no status.
+  check-again:
+    name: release-check (again)
+    needs: [route, check]
+    if: >-
+      !cancelled()
+      && needs.check.outputs.moved != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write   # start shipyard-release.yml on the base branch
+    steps:
+      - name: Start the release check again
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOVED: ${{ needs.check.outputs.moved }}
+          ARGS: ${{ github.event.inputs.args }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          fail() { echo "::error title=Release router::$1"; exit 1; }
+          max=3
+          [[ "$MOVED" =~ ^([1-9][0-9]*)(,[1-9][0-9]*)*$ ]] || fail "the check named PRs that moved, but ${MOVED:0:80} is no list of PR numbers, so no release check was started again"
+          pr=${BASH_REMATCH[1]}
+          if ! [[ "$BASE" =~ ^main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+            fail "the check ran on ${BASE:0:80}, not main or main-<x.y>, so no release check was started again"
+          fi
+          # How many restarts this run is: the `again` of the dispatch's args, none for a check no restart started.
+          again=0
+          if [[ "$ARGS" =~ \"again\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then again=${BASH_REMATCH[1]}; fi
+          if (( again >= max )); then
+            echo "::warning title=Release router::the release check of #$MOVED moved while it ran $max times in a row, so none was started again: the record's wait starts it once more, and a person can start it (docs/release-check.md)"
+            exit 0
+          fi
+          next=$((again + 1))
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/shipyard-release.yml/dispatches" \
+            -f ref="$BASE" -f 'inputs[action]=check' -f "inputs[args]={\"pr\":$pr,\"again\":$next}" > /dev/null \
+            || fail "could not start shipyard-release.yml on $BASE with the action check, so the release check of #$MOVED was not started again: the job grants actions: write, and shipyard-release.yml on $BASE takes workflow_dispatch with the inputs action and args"
+          echo "The release check of #$MOVED moved while it ran: started it again on $BASE (restart $next of $max)."
+
   # A `/prepare-again` on an open release PR, dispatched by `shipyard comment` for a person with write access, on the PR's base
   # branch (`main` or `main-<x.y>`). The job reads the comment again, checks that its author is an area approver (the team the
   # release check's `/level` uses), files one prep job for the release and replies on the PR; every refusal replies with its
@@ -1039,6 +1089,9 @@ jobs:
       # The record starts the ask (on the default branch) and the gate (on main) through this same fixed file. A plugin's gate is
       # turbot/shipyard's (the route job's `gate-workflow` is empty), so its record starts none here.
       ask-workflow: shipyard-release.yml
+      # A check that wrote no status (it was cut short, or a move it saw started no run) is started again here once, as the ask is
+      # started: through this same fixed file, on the PR's base branch (#1190).
+      check-workflow: shipyard-release.yml
       gate-workflow: ${{ needs.route.outputs.gate-workflow }}
       # The same as the gate's, so the two count alike (docs/release-gate.md): a record's own check is never judged.
       ignore-checks: record / record
@@ -1215,6 +1268,9 @@ jobs:
       # The file's `checkWaitMinutes`; empty when it sets none, and the record then waits its default.
       check-wait-minutes: ${{ needs.route.outputs.check-wait-minutes }}
       ask-workflow: shipyard-release.yml
+      # A check that wrote no status (it was cut short, or a move it saw started no run) is started again here once, as the ask is
+      # started: through this same fixed file, on the PR's base branch (#1190).
+      check-workflow: shipyard-release.yml
       gate-workflow: ${{ needs.route.outputs.gate-workflow }}
       ignore-checks: record / record
 

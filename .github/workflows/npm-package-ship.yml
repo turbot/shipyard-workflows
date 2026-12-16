@@ -252,7 +252,7 @@ jobs:
     needs: [find, build]
     if: ${{ needs.build.outputs.release == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45   # npm publish, then up to 10 minutes of reads while npm lists the version, with room for slow reads
     environment: release
     permissions:
       contents: read        # this workflow's own commit

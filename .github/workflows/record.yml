@@ -130,6 +130,11 @@ on:
         type: string
         required: false
         default: ''
+      check-workflow:
+        description: The file name of the workflow that starts this repo's release check on the PR's base branch, which must accept `workflow_dispatch` with the inputs `action` and `args` (`shipyard-release.yml`, the router's fixed file). When the wait for the release check's answer ends with none, the record starts the check there once, with `action` `check`, and waits again, so a check cut short by a move that started no run of its own is not left for good. Left empty, the record starts none and names the missing answer, as before. A run of the check is not judged by the record.
+        type: string
+        required: false
+        default: ''
       gate-workflow:
         description: The file name of this repo's release gate workflow (in .github/workflows), such as `release-gate.yml`. It must accept `workflow_dispatch` with an input `pr` (`shipyard-release.yml` takes the inputs `action` and `args`), and call `release-gate.yml` of this repo's shipyard (docs/release-gate.md). When it is set, the record sets no `shipyard/release` commit status, and once it has written the page it starts the gate on `main` with the PR's number, and the gate posts `shipyard/release` as a check run with the area's release App, the one source `main` accepts. Left empty, the record sets the status itself, as before.
         type: string
@@ -176,7 +181,7 @@ jobs:
     needs: prepared-again
     if: ${{ !cancelled() && !inputs.review && (!inputs.prepared-again || (needs.prepared-again.result == 'success' && needs.prepared-again.outputs.run != '')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180   # the two longest waits (60 minutes each: the other checks, then the dispatched runs), the release check's answer (30 at most) and the rest
+    timeout-minutes: 180   # the two longest waits (60 minutes each: the other checks, then the dispatched runs), the release check's answer (30 at most, twice when the record starts the check again: `check-workflow`) and the rest
     # One record per PR at a time; a newer run waits for the one in flight.
     concurrency:
       group: shipyard-record-${{ github.repository }}-${{ needs.prepared-again.outputs.pr || inputs.pr }}
@@ -200,6 +205,7 @@ jobs:
       ARMED_LABEL: ${{ inputs.armed-label }}
       CHANGELOG: ${{ inputs.changelog }}
       WAIT_MINUTES: ${{ inputs.check-wait-minutes || '10' }}   # empty, as the router passes it for a repo that sets none, is the default
+      CHECK_WORKFLOW: ${{ inputs.check-workflow }}
       CHECK_SINCE: ${{ inputs.check-since }}
       RELEASE_CHECK_WAIT_MINUTES: ${{ inputs.release-check-wait-minutes }}
       RECHECK: ${{ inputs.recheck }}
@@ -224,6 +230,7 @@ jobs:
           [[ "$WAIT_MINUTES" =~ ^[0-9]+$ ]] && (( WAIT_MINUTES <= 60 )) || fail 'check-wait-minutes must be a whole number from 0 to 60'
           [[ -z "$ASK_WORKFLOW" || "$ASK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'ask-workflow must be the file name of a workflow in .github/workflows (ask.yml)'
           [[ -z "$GATE_WORKFLOW" || "$GATE_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'gate-workflow must be the file name of a workflow in .github/workflows (release-gate.yml)'
+          [[ -z "$CHECK_WORKFLOW" || "$CHECK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'check-workflow must be the file name of a workflow in .github/workflows (shipyard-release.yml)'
           IFS=$', \t' read -ra listed <<< "$(printf '%s' "$CHECK_WORKFLOWS" | tr '\n' ',')"
           for w in "${listed[@]}"; do
             if [[ -n "$w" && ! "$w" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]]; then
@@ -814,6 +821,22 @@ jobs:
               fi
             fi
             if (( SECONDS >= deadline )); then
+              # No answer came. A check cut short because something moved while it ran waits for a run that move started, and a move
+              # by the Actions token (this record's own body, the ask's comment) starts none (#1190): the record starts the check
+              # once, on the PR's base branch, and waits again. A second silence is named below, as before.
+              if [[ -z "$restarted" && -n "$CHECK_WORKFLOW" ]]; then
+                restarted=1
+                base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref) || fail "could not read the base branch of #$PR, to start its release check again"
+                if [[ "$base" =~ ^main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+                  gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/$CHECK_WORKFLOW/dispatches" \
+                    -f ref="$base" -f 'inputs[action]=check' -f "inputs[args]={\"pr\":$PR}" > /dev/null \
+                    || fail "could not start $CHECK_WORKFLOW on $base with the action check, so the release check of #$PR did not run again: the job grants actions: write, and the workflow takes workflow_dispatch with the inputs action and args"
+                  echo "No shipyard/release-check status answered $what in $wait_seconds seconds: started the release check of #$PR again on $base, and waits once more."
+                  deadline=$((SECONDS + wait_seconds))
+                  continue
+                fi
+                echo "::notice title=Record::#$PR goes into ${base:0:80}, not main or main-<x.y>, so its release check was not started again"
+              fi
               if [[ -z "$set_at" ]]; then
                 echo "::warning title=Record::no shipyard/release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
               else
@@ -920,7 +943,7 @@ jobs:
     name: record
     if: ${{ inputs.review }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25   # the wait for the release check's answer twice (five minutes each, the second after the check is started again) and the rest
     concurrency:
       group: shipyard-record-review-${{ github.repository }}-${{ inputs.pr }}
       cancel-in-progress: false
@@ -929,7 +952,7 @@ jobs:
       pull-requests: write   # write the record into the PR body
       issues: read           # who wrote and armed each change's issue
       checks: read           # the candidate's check runs
-      actions: write         # the release run and its `results` artifact; the event of each check run's workflow run (a Dependabot or scheduled run is not judged); start the release gate on `main` (`gate-workflow`)
+      actions: write         # the release run and its `results` artifact; the event of each check run's workflow run (a Dependabot or scheduled run is not judged); start the release gate on `main` (`gate-workflow`), and the release check once when none answered (`check-workflow`)
       statuses: write        # read its commit statuses, and set `shipyard/release` on the head (the one write this job makes besides the body, and the start of the gate where `gate-workflow` is set)
       id-token: write        # learn which commit of this workflow is running (job_workflow_sha)
     env:
@@ -940,6 +963,7 @@ jobs:
       CHANGELOG: ${{ inputs.changelog }}
       ASK_WORKFLOW: ${{ inputs.ask-workflow }}
       GATE_WORKFLOW: ${{ inputs.gate-workflow }}
+      CHECK_WORKFLOW: ${{ inputs.check-workflow }}
       CHECK_SINCE: ${{ inputs.check-since }}
       REVIEW: ${{ inputs.review }}
     steps:
@@ -951,6 +975,7 @@ jobs:
           [[ "$CHANGELOG" =~ ^[A-Za-z0-9._/-]+$ && "$CHANGELOG" != -* && "$CHANGELOG" != *..* && "$CHANGELOG" != /* ]] || fail 'changelog must be a path inside the repo'
           [[ -z "$ASK_WORKFLOW" || "$ASK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'ask-workflow must be the file name of a workflow in .github/workflows (ask.yml)'
           [[ -z "$GATE_WORKFLOW" || "$GATE_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'gate-workflow must be the file name of a workflow in .github/workflows (release-gate.yml)'
+          [[ -z "$CHECK_WORKFLOW" || "$CHECK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'check-workflow must be the file name of a workflow in .github/workflows (shipyard-release.yml)'
 
       - name: Find this workflow's commit for the review
         id: self
@@ -1112,6 +1137,22 @@ jobs:
               fi
             fi
             if (( SECONDS >= deadline )); then
+              # No answer came. A check cut short because something moved while it ran waits for a run that move started, and a move
+              # by the Actions token (this record's own body, the ask's comment) starts none (#1190): the record starts the check
+              # once, on the PR's base branch, and waits again. A second silence is named below, as before.
+              if [[ -z "$restarted" && -n "$CHECK_WORKFLOW" ]]; then
+                restarted=1
+                base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref) || fail "could not read the base branch of #$PR, to start its release check again"
+                if [[ "$base" =~ ^main(-(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)?$ ]]; then
+                  gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/$CHECK_WORKFLOW/dispatches" \
+                    -f ref="$base" -f 'inputs[action]=check' -f "inputs[args]={\"pr\":$PR}" > /dev/null \
+                    || fail "could not start $CHECK_WORKFLOW on $base with the action check, so the release check of #$PR did not run again: the job grants actions: write, and the workflow takes workflow_dispatch with the inputs action and args"
+                  echo "No shipyard/release-check status answered $what in $wait_seconds seconds: started the release check of #$PR again on $base, and waits once more."
+                  deadline=$((SECONDS + wait_seconds))
+                  continue
+                fi
+                echo "::notice title=Record::#$PR goes into ${base:0:80}, not main or main-<x.y>, so its release check was not started again"
+              fi
               if [[ -z "$set_at" ]]; then
                 echo "::warning title=Record::no shipyard/release-check status came on ${head:0:7} after $what. The record counts none: run this again once the release check has run"
               else

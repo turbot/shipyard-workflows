@@ -255,6 +255,18 @@
         }
       }
     },
+    "mod-candidate.yml": {
+      "inputs": [
+        "hub",
+        "ref"
+      ],
+      "secrets": [],
+      "jobs": {
+        "results": {
+          "contents": "read"
+        }
+      }
+    },
     "npm-package-candidate.yml": {
       "inputs": [
         "ref",
@@ -546,6 +558,9 @@
           "issues": "read",
           "pull-requests": "read",
           "statuses": "write"
+        },
+        "check-again": {
+          "actions": "write"
         },
         "check-prepared-again": {
           "actions": "write",

@@ -1,0 +1,165 @@
+# The candidate's results of a hub mod (docs/release-hub.md, "A hub mod"): installs the released Powerpipe (a `mod.pp` mod: Tailpipe,
+# Powerpipe and Steampipe mods) or Flowpipe (a `mod.fp` mod), installs the mod's dependencies, loads the mod with it, and uploads
+# `results.json` as the artifact `results` that the record reads (record.yml, docs/release-record.md). A mod that fails to install
+# or to load is written as `fail`, so the record says HOLD; the job also ends red then. A job that could not run (an `ref` or `hub`
+# input that is no good, a checkout, a download or a checksum that failed, a tool that does not start) fails with no results, which
+# the record reads as a HOLD too.
+#
+# Source of truth is this file in turbot/shipyard (workflows/). It is published to .github/workflows/ in turbot/shipyard-workflows,
+# and a mod calls that copy at `v0` from its own `test-candidate.yml` (docs/mod-callers/<mod>/test-candidate.yml), the file the router
+# starts for each release candidate: that file takes `branch`, `commit` and `version` and passes `commit` on as `ref`. The mod's
+# `test-pr.yml` (docs/mod-callers/<mod>/test-pr.yml) calls it the same way on a PR's head commit, so the check `test-pr` that the area's
+# `develop` rule requires runs the same test, on a fork's PR too.
+#
+# The mod's files are HCL that Powerpipe or Flowpipe reads and runs nothing from, but a dependency's git repo is fetched, so the job
+# holds only `contents: read`, in no environment, with no secret and no OIDC token. The token reaches one step, the download of the
+# released tool from its public repo, and never the mod's files. Nothing a caller passes is put into a shell line: each input reaches
+# a step as an environment variable and is checked there.
+
+name: Mod candidate
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The full commit id to test, the release PR's head (a candidate) or a PR's head (the mod's test-pr.yml).
+        type: string
+        required: true
+      hub:
+        description: The hub the mod is listed on, powerpipe (a mod.pp mod, loaded with Powerpipe) or flowpipe (a mod.fp mod, loaded with Flowpipe), as `hub` of its .github/shipyard.yml.
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  results:
+    name: results
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read        # the candidate, and the released tool's public release
+    steps:
+      - name: Check the inputs
+        id: inputs
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+          HUB: ${{ inputs.hub }}
+        run: |
+          fail() { echo "::error title=Mod candidate::$1"; exit 2; }
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || fail 'ref must be a full 40-character commit id'
+          case "$HUB" in
+            powerpipe) { echo 'tool=powerpipe'; echo 'file=mod.pp'; } >> "$GITHUB_OUTPUT" ;;
+            flowpipe) { echo 'tool=flowpipe'; echo 'file=mod.fp'; } >> "$GITHUB_OUTPUT" ;;
+            *) fail 'hub must be powerpipe or flowpipe' ;;
+          esac
+
+      # The candidate, with no credentials left in the checkout.
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          path: mod
+          persist-credentials: false
+
+      # The newest release of the tool, from its public repo, checked against the checksums file of the same release. The token reads
+      # public releases only, and only this step has it.
+      - name: Install the released ${{ steps.inputs.outputs.tool }}
+        id: install
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOL: ${{ steps.inputs.outputs.tool }}
+        run: |
+          fail() { echo "::error title=Mod candidate::$1"; exit 2; }
+          [[ "$TOOL" =~ ^(powerpipe|flowpipe)$ ]] || fail 'the tool is not powerpipe or flowpipe'
+          mkdir -p "$RUNNER_TEMP/tool/bin" "$RUNNER_TEMP/dl"
+          asset="$TOOL.linux.amd64.tar.gz"
+          gh release download --repo "turbot/$TOOL" --pattern "$asset" --pattern checksums.txt --dir "$RUNNER_TEMP/dl" --clobber
+          (cd "$RUNNER_TEMP/dl" && grep -F " $asset" checksums.txt | sha256sum --check --strict -) || fail "the downloaded $asset does not match the release's checksums.txt"
+          tar -xzf "$RUNNER_TEMP/dl/$asset" -C "$RUNNER_TEMP/tool/bin"
+          [ -x "$RUNNER_TEMP/tool/bin/$TOOL" ] || fail "$asset holds no $TOOL program"
+          version="$("$RUNNER_TEMP/tool/bin/$TOOL" --version 2>&1 | head -n 1)" || fail "$TOOL does not run"
+          echo "tool-version=${version//[$'\r\n']/ }" >> "$GITHUB_OUTPUT"
+          echo "$RUNNER_TEMP/tool/bin" >> "$GITHUB_PATH"
+
+      # Each result is kept and never stops the job here: the record turns a failure into HOLD. The mod is loaded as its hub's tool loads
+      # it, by listing what it defines: a mod file that does not parse, a missing dependency or a bad reference fails the listing.
+      - name: Install the mod's dependencies and load it
+        id: load
+        shell: bash
+        working-directory: mod
+        env:
+          TOOL: ${{ steps.inputs.outputs.tool }}
+          MOD_FILE: ${{ steps.inputs.outputs.file }}
+          POWERPIPE_TELEMETRY: none
+          FLOWPIPE_TELEMETRY: none
+          POWERPIPE_INSTALL_DIR: ${{ runner.temp }}/powerpipe-home
+          FLOWPIPE_INSTALL_DIR: ${{ runner.temp }}/flowpipe-home
+        run: |
+          file=pass
+          deps=pass
+          load=pass
+          if [ ! -s "$MOD_FILE" ]; then
+            echo "::error title=Mod candidate::the candidate has no $MOD_FILE, the file of a $TOOL mod"
+            file=fail
+          fi
+          if [ "$file" = fail ]; then
+            deps=skip
+            load=skip
+          else
+            "$TOOL" mod install --mod-location . || deps=fail
+            if [ "$deps" = pass ]; then
+              case "$TOOL" in
+                powerpipe) powerpipe dashboard list --mod-location . > /dev/null && powerpipe benchmark list --mod-location . > /dev/null || load=fail ;;
+                flowpipe) flowpipe pipeline list --mod-location . > /dev/null || load=fail ;;
+              esac
+            else
+              load=skip
+            fi
+          fi
+          {
+            echo "file=$file"
+            echo "deps=$deps"
+            echo "load=$load"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write results.json
+        shell: bash
+        env:
+          COMMIT: ${{ inputs.ref }}
+          TOOL: ${{ steps.inputs.outputs.tool }}
+          TOOL_VERSION: ${{ steps.install.outputs.tool-version }}
+          FILE: ${{ steps.load.outputs.file }}
+          DEPS: ${{ steps.load.outputs.deps }}
+          LOAD: ${{ steps.load.outputs.load }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # A mod makes no files: the digest stands for the commit, and its one test is that the released tool loads it.
+          digest="sha256:$(printf '%s' "$COMMIT" | sha256sum | cut -d' ' -f1)"
+          status() { case "$1" in pass|skip) echo "$1" ;; *) echo fail ;; esac; }
+          mkdir -p "$RUNNER_TEMP/results"
+          jq -n --arg digest "$digest" --arg source "$COMMIT" --arg url "$RUN_URL" --arg tool "$TOOL" --arg version "$TOOL_VERSION" \
+            --arg file "$(status "$FILE")" --arg deps "$(status "$DEPS")" --arg load "$(status "$LOAD")" '{
+            format: 1,
+            build: {digest: $digest, source: $source},
+            tests: [{name: ("the mod loads with the released " + $tool + " (" + $version + ")"), status: $load, url: $url}],
+            staging: {digest: $digest, steps: [{name: "mod file", status: $file, url: $url}, {name: "mod install", status: $deps, url: $url}]}
+          }' > "$RUNNER_TEMP/results/results.json"
+
+      - name: Upload the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results
+          path: ${{ runner.temp }}/results/results.json
+          if-no-files-found: error
+          retention-days: 14
+
+      # The results are in, whatever happened: now the run's own state says it too.
+      - name: Fail the run when the mod did not load
+        if: steps.load.outputs.file != 'pass' || steps.load.outputs.deps != 'pass' || steps.load.outputs.load != 'pass'
+        shell: bash
+        run: |
+          echo "::error title=Mod candidate::the mod did not install and load with the released tool (see the steps above)"
+          exit 1
