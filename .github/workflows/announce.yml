@@ -23,20 +23,6 @@ on:
         description: 'The release tag to announce, such as v1.5.0. From a push of tags it is github.ref_name; by hand it is the tag to run again.'
         type: string
         required: true
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
-      automation-logins:
-        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
-        type: string
-        required: false
-        default: ''
-      automation-ids:
-        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. Given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
-        type: string
-        required: false
-        default: ''
       slack-channel:
         description: The channel the #releases line is posted in.
         type: string
@@ -75,9 +61,6 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
-      TAG_PREFIX: ${{ inputs.tag-prefix }}
-      AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
-      AUTOMATION_IDS: ${{ inputs.automation-ids }}
       SLACK_CHANNEL: ${{ inputs.slack-channel }}
       AFTER_SHIP: ${{ inputs.announce-after-ship }}
     steps:
@@ -128,7 +111,7 @@ jobs:
         run: |
           more=()
           if [[ "$AFTER_SHIP" == "true" ]]; then more+=(--announce-after-ship); fi
-          node shipyard/bin/shipyard announce --output post --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" --slack-channel "$SLACK_CHANNEL" "${more[@]}"
+          node shipyard/bin/shipyard announce --output post --tag "$TAG" --slack-channel "$SLACK_CHANNEL" "${more[@]}"
 
       - name: Comment Live in on the closed issues
         if: ${{ !cancelled() && steps.shipyard.outcome == 'success' }}
@@ -136,4 +119,4 @@ jobs:
         run: |
           more=()
           if [[ "$AFTER_SHIP" == "true" ]]; then more+=(--announce-after-ship); fi
-          node shipyard/bin/shipyard announce --output comments --tag "$TAG" --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS" "${more[@]}"
+          node shipyard/bin/shipyard announce --output comments --tag "$TAG" "${more[@]}"

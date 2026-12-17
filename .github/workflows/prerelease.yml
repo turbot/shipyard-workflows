@@ -59,10 +59,6 @@ on:
         description: The area's approver team, as <org>/<team-slug>. Only its members start a prerelease.
         type: string
         required: true
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
       tag:
         description: 'With step publish: the tag the start step named (needs.<start job>.outputs.tag), which the build was made for.'
         type: string
@@ -196,10 +192,9 @@ jobs:
           VERSION: ${{ inputs.version }}
           PRE: ${{ inputs.pre }}
           APPROVERS: ${{ inputs.approvers }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
         run: |
           node shipyard/bin/shipyard prerelease --step start --commit "$COMMIT" --branch "$BRANCH" --version "$VERSION" \
-            --pre "$PRE" --approvers "$APPROVERS" --tag-prefix "$TAG_PREFIX"
+            --pre "$PRE" --approvers "$APPROVERS"
 
   publish:
     name: publish
@@ -325,7 +320,6 @@ jobs:
           VERSION: ${{ inputs.version }}
           PRE: ${{ inputs.pre }}
           APPROVERS: ${{ inputs.approvers }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           TAG: ${{ inputs.tag }}
           PRODUCT: ${{ inputs.product }}
           ASSETS: ${{ inputs.assets }}
@@ -335,7 +329,7 @@ jobs:
           ASSETS_ARTIFACT: ${{ inputs.assets-artifact }}
           DOWNLOAD: ${{ steps.download.outcome }}
         run: |
-          args=(--step publish --commit "$COMMIT" --branch "$BRANCH" --version "$VERSION" --pre "$PRE" --approvers "$APPROVERS" --tag-prefix "$TAG_PREFIX" --tag "$TAG")
+          args=(--step publish --commit "$COMMIT" --branch "$BRANCH" --version "$VERSION" --pre "$PRE" --approvers "$APPROVERS" --tag "$TAG")
           [ -n "$PRODUCT" ] && args+=("--product=$PRODUCT")
           [ -n "$ASSETS" ] && args+=("--assets=$ASSETS" "--assets-dir=$ASSETS_DIR" "--build-workflow=$BUILD_WORKFLOW" "--build-run=$BUILD_RUN")
           [ -n "$ASSETS" ] && [ -n "$ASSETS_ARTIFACT" ] && args+=("--assets-artifact=$ASSETS_ARTIFACT")

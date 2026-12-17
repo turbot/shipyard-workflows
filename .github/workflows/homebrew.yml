@@ -15,20 +15,6 @@ name: Homebrew
 on:
   workflow_call:
     inputs:
-      automation-logins:
-        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
-        type: string
-        required: false
-        default: ''
-      automation-ids:
-        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. Given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
-        type: string
-        required: false
-        default: ''
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
       tap:
         description: The tap repo, as <owner>/<name>.
         type: string
@@ -57,10 +43,6 @@ on:
         description: Also write Formula/<formula>@<version>.rb, the copy a person pins to, beside the newest formula.
         type: boolean
         default: false
-      archive:
-        description: 'The archive''s file name, with {os} (darwin, linux) and {arch} (amd64, arm64) where they go; {name} is the binary and {version} the version, and {ext} stands for tar.gz or zip, whichever each platform''s file has (the Release must hold exactly one). Default: {name}_{os}_{arch}.tar.gz.'
-        type: string
-        default: ''
       test-args:
         description: The arguments the formula's test runs the program with, whose output must hold the version (--version). Left empty, the formula has no test block.
         type: string
@@ -148,10 +130,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
-          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
-          AUTOMATION_IDS: ${{ inputs.automation-ids }}
-        run: node shipyard/bin/shipyard release-version --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS"
+        run: node shipyard/bin/shipyard release-version
 
       - name: Name the tap
         id: tap
@@ -183,7 +162,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ steps.version.outputs.tag }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           TAP: ${{ inputs.tap }}
           FORMULA: ${{ inputs.formula }}
           BINARY: ${{ inputs.binary }}
@@ -191,15 +169,13 @@ jobs:
           HOMEPAGE: ${{ inputs.homepage }}
           LICENSE: ${{ inputs.license }}
           VERSIONED: ${{ inputs.versioned }}
-          ARCHIVE: ${{ inputs.archive }}
           TEST_ARGS: ${{ inputs.test-args }}
           BRANCH: ${{ inputs.branch }}
         run: |
-          args=(--tag "$TAG" --tag-prefix "$TAG_PREFIX" --tap "$TAP" --formula "$FORMULA" --desc "$DESC" --homepage "$HOMEPAGE")
+          args=(--tag "$TAG" --tap "$TAP" --formula "$FORMULA" --desc "$DESC" --homepage "$HOMEPAGE")
           [ -n "$LICENSE" ] && args+=("--license=$LICENSE")
           [ "$VERSIONED" = "true" ] && args+=(--versioned)
           [ -n "$BINARY" ] && args+=("--binary=$BINARY")
-          [ -n "$ARCHIVE" ] && args+=("--archive=$ARCHIVE")
           [ -n "$TEST_ARGS" ] && args+=("--test-args=$TEST_ARGS")
           [ -n "$BRANCH" ] && args+=("--branch=$BRANCH")
           node shipyard/bin/shipyard homebrew "${args[@]}"

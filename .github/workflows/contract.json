@@ -55,9 +55,7 @@
       }
     },
     "changelog-page.yml": {
-      "inputs": [
-        "page-targets"
-      ],
+      "inputs": [],
       "secrets": [],
       "jobs": {
         "page": {
@@ -572,11 +570,6 @@
         },
         "check-start": {
           "actions": "write",
-          "pull-requests": "read"
-        },
-        "ci-prepared-again": {
-          "contents": "read",
-          "id-token": "write",
           "pull-requests": "read"
         },
         "cut": {

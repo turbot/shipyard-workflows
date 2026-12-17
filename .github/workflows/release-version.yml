@@ -18,21 +18,6 @@ name: Release version
 
 on:
   workflow_call:
-    inputs:
-      automation-logins:
-        description: 'The accounts that open release PRs, by login, comma-separated. A repo on .github/shipyard.yml trusts Shipyard''s own accounts by user ID whatever is named here; a login that is not one of them is ignored with a warning. Otherwise, with this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
-        type: string
-        required: false
-        default: ''
-      automation-ids:
-        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. A repo on .github/shipyard.yml ignores it (Shipyard''s own accounts only). Otherwise, given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
-        type: string
-        required: false
-        default: ''
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
     outputs:
       release:
         description: true when the push is the merge of a release PR, false when the push is no release.
@@ -68,14 +53,6 @@ jobs:
       pr: ${{ steps.version.outputs.pr }}
       build-digest: ${{ steps.version.outputs.digest }}
     steps:
-      - name: Check the inputs
-        shell: bash
-        env:
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
-        run: |
-          fail() { echo "::error title=Release version::$1"; exit 2; }
-          [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
-
       # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
       # workflow, which is the commit of shipyard to run.
       - name: Find this workflow's commit
@@ -120,7 +97,4 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
-          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
-          AUTOMATION_IDS: ${{ inputs.automation-ids }}
-        run: node shipyard/bin/shipyard release-version --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS"
+        run: node shipyard/bin/shipyard release-version

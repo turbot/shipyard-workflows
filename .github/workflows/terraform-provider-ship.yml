@@ -30,20 +30,6 @@ name: Terraform provider ship
 on:
   workflow_call:
     inputs:
-      automation-logins:
-        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
-        type: string
-        required: false
-        default: ''
-      automation-ids:
-        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. Given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
-        type: string
-        required: false
-        default: ''
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
       goreleaser-version:
         description: The goreleaser version to install with `go install` (checked against Go's checksum database), one exact version such as v2.20.3. Never `latest` nor a range. It is a version at least 14 days old.
         type: string
@@ -91,13 +77,11 @@ jobs:
       - name: Check the inputs
         shell: bash
         env:
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           GORELEASER_VERSION: ${{ inputs.goreleaser-version }}
           CONFIG: ${{ inputs.goreleaser-config }}
           ARTIFACT: ${{ inputs.artifact }}
         run: |
           fail() { echo "::error title=Terraform provider ship::$1"; exit 2; }
-          [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
           [[ "$GORELEASER_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'goreleaser-version is one exact version, such as v2.20.3'
           [[ "$CONFIG" =~ ^[A-Za-z0-9._/-]+$ && "$CONFIG" != -* && "$CONFIG" != /* && "$CONFIG" != *..* ]] || fail 'goreleaser-config must be a path inside the repo'
           [[ "$ARTIFACT" =~ ^[A-Za-z0-9._-]{1,80}$ ]] || fail 'artifact is a name of letters, digits, dot, underscore and hyphen'
@@ -157,10 +141,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
-          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
-          AUTOMATION_IDS: ${{ inputs.automation-ids }}
-        run: node shipyard/bin/shipyard release-version --tag-prefix "$TAG_PREFIX" --automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS"
+        run: node shipyard/bin/shipyard release-version
 
       # Before any of the repo's code runs: a provider ships full releases only, so a version with a suffix stops here.
       - name: Check the version

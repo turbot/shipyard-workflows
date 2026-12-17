@@ -57,7 +57,7 @@
 # GitHub holds the `pull_request` runs of a release branch the cut pushed with the job's own token for
 # a person's approval, so the checks the base branch's rules require would never run on the PR's head
 # by themselves. A `workflow_dispatch` made with that token does start a run, so the job starts each
-# workflow the caller lists in `required-check-workflows` on the release branch, at the PR's head.
+# PR test workflow the release branch holds at its head (`shipyard ci-workflows`) on the release branch.
 # GitHub does not count a `workflow_dispatch` run's checks for a required check of a ruleset, so
 # the job also posts each finished dispatched run's jobs as commit statuses on the head,
 # named as the checks are: a status reports a real run of the repo's tests on that exact commit,
@@ -121,7 +121,7 @@ on:
         required: false
         default: CHANGELOG.md
       check-wait-minutes:
-        description: How long to wait, at most (0 to 60), for the candidate's other checks to finish before the record is written, and again for each run of `required-check-workflows` to finish before its result is posted as a commit status. A check still running then is shown as waiting, and the record is written again when this is run again. Empty is the default.
+        description: How long to wait, at most (0 to 60), for the candidate's other checks to finish before the record is written, and again for each run of the PR test workflows to finish before its result is posted as a commit status. A check still running then is shown as waiting, and the record is written again when this is run again. Empty is the default.
         type: string
         required: false
         default: '10'
@@ -137,11 +137,6 @@ on:
         default: ''
       gate-workflow:
         description: The file name of this repo's release gate workflow (in .github/workflows), such as `release-gate.yml`. It must accept `workflow_dispatch` with an input `pr` (`shipyard-release.yml` takes the inputs `action` and `args`), and call `release-gate.yml` of this repo's shipyard (docs/release-gate.md). When it is set, the record sets no `shipyard/release` commit status, and once it has written the page it starts the gate on `main` with the PR's number, and the gate posts `shipyard/release` as a check run with the area's release App, the one source `main` accepts. Left empty, the record sets the status itself, as before.
-        type: string
-        required: false
-        default: ''
-      required-check-workflows:
-        description: Comma-separated file names of this repo's workflows (in .github/workflows) that make the checks the base branch's rules require, such as `ci.yml`. Each must accept `workflow_dispatch`. Each is run on the release branch, so its checks land on the PR's head.
         type: string
         required: false
         default: ''
@@ -210,7 +205,6 @@ jobs:
       RELEASE_CHECK_WAIT_MINUTES: ${{ inputs.release-check-wait-minutes }}
       RECHECK: ${{ inputs.recheck }}
       REVIEW: ${{ inputs.review }}
-      CHECK_WORKFLOWS: ${{ inputs.required-check-workflows }}
       ASK_WORKFLOW: ${{ inputs.ask-workflow }}
       GATE_WORKFLOW: ${{ inputs.gate-workflow }}
     steps:
@@ -231,12 +225,6 @@ jobs:
           [[ -z "$ASK_WORKFLOW" || "$ASK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'ask-workflow must be the file name of a workflow in .github/workflows (ask.yml)'
           [[ -z "$GATE_WORKFLOW" || "$GATE_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'gate-workflow must be the file name of a workflow in .github/workflows (release-gate.yml)'
           [[ -z "$CHECK_WORKFLOW" || "$CHECK_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]] || fail 'check-workflow must be the file name of a workflow in .github/workflows (shipyard-release.yml)'
-          IFS=$', \t' read -ra listed <<< "$(printf '%s' "$CHECK_WORKFLOWS" | tr '\n' ',')"
-          for w in "${listed[@]}"; do
-            if [[ -n "$w" && ! "$w" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]]; then
-              fail 'required-check-workflows must list file names of workflows in .github/workflows (ci.yml), comma-separated'
-            fi
-          done
 
       # `job_workflow_sha` is a claim of the job's OIDC token: the commit of this reusable
       # workflow, which is the commit of shipyard to run.
@@ -309,6 +297,23 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+
+      # The PR test workflows the record runs on the head: the files the release branch holds at its head that are named `test-pr.yml`
+      # or hold a job named `ci`, read through GitHub as text and never run (`shipyard ci-workflows`). The router once passed the
+      # list; it is read here, at the head this run checked out, so a repo that calls this file itself gets the same answer. A head
+      # with no workflows folder lists none. Later steps read the list from CHECK_WORKFLOWS.
+      - name: List the PR test workflows of the head
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error title=Record::$1"; exit 1; }
+          head=$(git -C caller rev-parse HEAD)
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || fail "the head of the candidate is not a commit, so no PR test workflow was listed"
+          listed=$(node shipyard/bin/shipyard ci-workflows --repo "$GITHUB_REPOSITORY" --ref "$head") \
+            || fail "could not read the PR test workflows of the head of #$PR: the line above says why"
+          [[ "$listed" =~ ^[A-Za-z0-9._,-]*$ ]] || fail "the PR test workflows of the head of #$PR could not be read"
+          echo "CHECK_WORKFLOWS=$listed" >> "$GITHUB_ENV"
 
       # A candidate test run again by hand ("Re-run failed jobs") ends with a result its `shipyard/candidate-test` status does not hold:
       # the router posted the status when the first attempt ended, and nothing posts it again. A record first brings the head's status
@@ -427,7 +432,7 @@ jobs:
             if [[ -n "$w" && " ${workflows[*]} " != *" $w "* ]]; then workflows+=("$w"); fi
           done
           if (( ${#workflows[@]} == 0 )); then
-            echo 'No required-check-workflows listed: nothing to run.'
+            echo 'No PR test workflows listed: nothing to run.'
             exit 0
           fi
           head=$(git -C caller rev-parse HEAD)
@@ -543,7 +548,7 @@ jobs:
             if [[ -n "$w" && " ${workflows[*]} " != *" $w "* ]]; then workflows+=("$w"); fi
           done
           if (( ${#workflows[@]} == 0 )); then
-            echo 'No required-check-workflows listed: no status to post.'
+            echo 'No PR test workflows listed: no status to post.'
             exit 0
           fi
           head=$(git -C caller rev-parse HEAD)
@@ -644,7 +649,7 @@ jobs:
       #      counts: the caller's own workflow is in progress while it clears its own held run.
       # Rule 2 reaches workflows the record did not run (a plan, the caller's own). A held run that
       # neither rule covers, or one a person made, stays: it may be the only sign that the workflow
-      # exists. The step runs only for a repo that lists required-check-workflows: a repo that lists
+      # exists. The step runs only for a repo that has PR test workflows: a repo that has
       # none gets no statuses, so its held runs are the only way its checks run (a person approves
       # them), and deleting them would leave its required checks missing for good. Clearing is
       # tidying: a run that cannot be read or deleted is a warning, never a failed record.
@@ -661,7 +666,7 @@ jobs:
             if [[ -n "$w" && " ${workflows[*]} " != *" $w "* ]]; then workflows+=("$w"); fi
           done
           if (( ${#workflows[@]} == 0 )); then
-            echo 'No required-check-workflows listed: no held run to clear.'
+            echo 'No PR test workflows listed: no held run to clear.'
             exit 0
           fi
           head=$(git -C caller rev-parse HEAD)

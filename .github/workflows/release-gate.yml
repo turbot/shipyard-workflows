@@ -75,7 +75,7 @@ jobs:
   gate:
     name: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30   # the setup, then up to 10 minutes of waiting for a running check (--wait-checks)
     # One gate per release PR at a time: the one that runs last counts last, so an older pass never posts over a newer one.
     concurrency:
       group: shipyard-release-gate-${{ github.repository }}-${{ inputs.pr }}
@@ -243,6 +243,7 @@ jobs:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RUN: ${{ steps.run.outputs.run }}
+          WAIT_CHECKS: '10'
         run: |
           args=()
           # The caller's own file name (`.github/workflows/release-gate.yml`), from this run's workflow ref: its run is left out of the checks.
@@ -254,5 +255,7 @@ jobs:
           if [[ -n "$FLEET_LOGINS" ]]; then args+=(--fleet-logins "$FLEET_LOGINS"); fi
           if [[ -n "$ASK_WORKFLOW" ]]; then args+=(--ask-workflow "$ASK_WORKFLOW"); fi
           if [[ -n "$RUN" ]]; then args+=(--release-run "$RUN"); fi
+          # A check that ends starts nothing of the repo's own, so a gate that finds one running waits for it, up to this many minutes.
+          args+=(--wait-checks "$WAIT_CHECKS")
           node shipyard/bin/shipyard release-gate --pr "$PR" --results "$RUNNER_TEMP/results/results.json" \
             --dir caller --changelog "$CHANGELOG" --armed-label "$ARMED_LABEL" "${args[@]}"

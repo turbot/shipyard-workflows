@@ -22,10 +22,6 @@ name: Release check
 on:
   workflow_call:
     inputs:
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
       changelog:
         description: The product's changelog, relative to the repo.
         type: string
@@ -37,16 +33,6 @@ on:
       product:
         description: The product a `/level <level> <product>` comment must name to count, in a repo with several.
         type: string
-        default: ''
-      automation-logins:
-        description: 'The accounts that open release PRs, by login, comma-separated. With this and automation-ids empty, Shipyard trusts its own accounts (the fleet''s Apps) by user ID. Given, only the accounts named here and in automation-ids are trusted, and a login one of Shipyard''s accounts has had means that account''s ID: turbot-fleet[bot] trusts the fleet''s App, not github-actions[bot].'
-        type: string
-        required: false
-        default: ''
-      automation-ids:
-        description: 'The accounts that open release PRs, by user ID (GitHub''s user.id), comma-separated. Given, only these and the accounts automation-logins names are trusted; with neither, Shipyard''s own accounts.'
-        type: string
-        required: false
         default: ''
       fleet-logins:
         description: Accounts whose reviews never count, comma-separated, beside every bot account and the fleet's own login, `turbot-agent`, which Shipyard always adds.
@@ -150,20 +136,16 @@ jobs:
         env:
           SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           CHANGELOG_PATH: ${{ inputs.changelog }}
           APPROVERS: ${{ inputs.approvers }}
           PRODUCT: ${{ inputs.product }}
-          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
-          AUTOMATION_IDS: ${{ inputs.automation-ids }}
           FLEET_LOGINS: ${{ inputs.fleet-logins }}
           ARMED_LABEL: ${{ inputs.armed-label }}
           STATUS_ONLY: ${{ inputs.status-only }}
         run: |
-          args=(--dir caller --tag-prefix "$TAG_PREFIX" --changelog "$CHANGELOG_PATH" --armed-label "$ARMED_LABEL")
+          args=(--dir caller --changelog "$CHANGELOG_PATH" --armed-label "$ARMED_LABEL")
           [ -n "$APPROVERS" ] && args+=(--approvers "$APPROVERS")
           [ -n "$PRODUCT" ] && args+=(--product "$PRODUCT")
-          args+=(--automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS")
           [ -n "$FLEET_LOGINS" ] && args+=(--fleet-logins "$FLEET_LOGINS")
           [ "$STATUS_ONLY" = true ] && args+=(--status-only)
           [ -n "$SHIPYARD_SHA" ] && args+=(--shipyard-sha "$SHIPYARD_SHA")
@@ -274,20 +256,16 @@ jobs:
           SHIPYARD_SHA: ${{ steps.self.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
           APPROVERS_TOKEN: ${{ steps.team.outputs.token }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           CHANGELOG_PATH: ${{ inputs.changelog }}
           APPROVERS: ${{ inputs.approvers }}
           PRODUCT: ${{ inputs.product }}
-          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
-          AUTOMATION_IDS: ${{ inputs.automation-ids }}
           FLEET_LOGINS: ${{ inputs.fleet-logins }}
           ARMED_LABEL: ${{ inputs.armed-label }}
           STATUS_ONLY: ${{ inputs.status-only }}
         run: |
-          args=(--dir caller --tag-prefix "$TAG_PREFIX" --changelog "$CHANGELOG_PATH" --armed-label "$ARMED_LABEL")
+          args=(--dir caller --changelog "$CHANGELOG_PATH" --armed-label "$ARMED_LABEL")
           [ -n "$APPROVERS" ] && args+=(--approvers "$APPROVERS")
           [ -n "$PRODUCT" ] && args+=(--product "$PRODUCT")
-          args+=(--automation-logins "$AUTOMATION_LOGINS" --automation-ids "$AUTOMATION_IDS")
           [ -n "$FLEET_LOGINS" ] && args+=(--fleet-logins "$FLEET_LOGINS")
           [ "$STATUS_ONLY" = true ] && args+=(--status-only)
           [ -n "$SHIPYARD_SHA" ] && args+=(--shipyard-sha "$SHIPYARD_SHA")

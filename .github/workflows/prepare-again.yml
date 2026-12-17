@@ -42,10 +42,6 @@ on:
         description: The area's approver team, as <org>/<team-slug>. Only its members can ask for a new prep, as for /level.
         type: string
         default: ''
-      automation-logins:
-        description: The accounts that open release PRs, comma-separated. A comment from one is not from a person.
-        type: string
-        default: ''
       prepare-again-note:
         description: Why the router cannot prepare this repo's release again (it owns its cut or record, or has no candidate build), or empty. When set, the request is refused with it.
         type: string
@@ -160,11 +156,9 @@ jobs:
           PR: ${{ inputs.pr }}
           COMMENT: ${{ inputs.comment }}
           APPROVERS: ${{ inputs.approvers }}
-          AUTOMATION_LOGINS: ${{ inputs.automation-logins }}
           NOTE: ${{ inputs.prepare-again-note }}
         run: |
           args=(--pr "$PR" --comment "$COMMENT" --dir caller)
           [ -n "$APPROVERS" ] && args+=(--approvers "$APPROVERS")
-          [ -n "$AUTOMATION_LOGINS" ] && args+=(--automation-logins "$AUTOMATION_LOGINS")
           [ -n "$NOTE" ] && args+=("--note=$NOTE")
           node shipyard/bin/shipyard prepare-again "${args[@]}"

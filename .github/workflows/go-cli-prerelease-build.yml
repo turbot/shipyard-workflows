@@ -36,10 +36,6 @@ on:
         description: The prerelease's tag (v1.5.0-rc.1), as the start step of prerelease.yml named it. Its version is the build's.
         type: string
         required: true
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
       goreleaser-config:
         description: The goreleaser file, relative to the repo.
         type: string
@@ -115,7 +111,6 @@ jobs:
         env:
           COMMIT: ${{ inputs.commit }}
           PRERELEASE_TAG: ${{ inputs.tag }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           CONFIG: ${{ matrix.goreleaser || inputs.goreleaser-config }}
           GORELEASER_VERSION: ${{ inputs.goreleaser-version }}
           MAKE_TARGET: ${{ inputs.make-target }}
@@ -134,8 +129,7 @@ jobs:
           fail() { echo "::error title=Go CLI prerelease build::$1"; exit 2; }
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail 'commit is a full 40-character commit id'
           [ "$COMMIT" = "$GITHUB_SHA" ] || fail "commit must be the commit this run is at ($GITHUB_SHA): a prerelease is built from the tip of the work branch it was started on"
-          [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
-          [[ "$PRERELEASE_TAG" == "$TAG_PREFIX"* && "${PRERELEASE_TAG#"$TAG_PREFIX"}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-(alpha|beta|rc)\.[1-9][0-9]*$ ]] \
+          [[ "$PRERELEASE_TAG" == v* && "${PRERELEASE_TAG#v}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-(alpha|beta|rc)\.[1-9][0-9]*$ ]] \
             || fail 'tag is a prerelease tag: the tag prefix, X.Y.Z, then -alpha, -beta or -rc and a number, such as v1.5.0-rc.1'
           path_ok() { [[ "$1" =~ ^[A-Za-z0-9._/-]+$ && "$1" != -* && "$1" != /* && "$1" != *..* ]]; }
           path_ok "$CONFIG" || fail 'goreleaser-config must be a path inside the repo'
@@ -166,9 +160,8 @@ jobs:
         shell: bash
         env:
           PRERELEASE_TAG: ${{ inputs.tag }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
         run: |
-          printf 'tag=%s\nversion=%s\n' "$PRERELEASE_TAG" "${PRERELEASE_TAG#"$TAG_PREFIX"}" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nversion=%s\n' "$PRERELEASE_TAG" "${PRERELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
       # The prerelease's commit, with no credentials left in the checkout: the repo's own code runs from here on.
       - name: Check out the repo at the commit

@@ -18,6 +18,8 @@ All three read `GITHUB_TOKEN` (or `GH_TOKEN`) and `GITHUB_API_URL` from the envi
 
 `shipyard facts --repo <owner>/<name> [--to <commit>] [--from <tag>] [--tag-prefix <prefix>] [--dir <checkout>] [--out facts.json] [--detect-only | --signs <signs.json>]`
 
+`shipyard facts --area <release_area> --repo <owner>/<name> [--to <work branch tip>] [--dir <checkout>] [--changelog <path>] [--out facts.json]` is [the preflight of a first prep](#the-first-prep-before-the-area-is-set).
+
 The range is the newest release tag up to `--to` (`HEAD` when left out). A release tag is the prefix (`v` unless `--tag-prefix` says otherwise) and a plain `X.Y.Z`; the newest is the highest version, not the latest made, and a pre-release such as `v2.0.0-rc1` is no release. `--from` names the tag to start at instead. The tag must be in the history of `--to`. A range with no start is exit 2.
 
 **The commit must be one the cut can push.** The cut makes `release/<version>` with the job's own token, which has no `workflows` permission (and the release App's token that places the ref under `--branch-by app` has `contents: write` alone, so it has none either), and GitHub refuses a new ref whose `.github/workflows` files match no branch or tag tip. A merge that changes a workflow file after the prep job named its commit leaves the commit's workflow files on no tip. `facts` makes the start's check ([release-start.md](release-start.md#when-a-branch-starts), the same code, `lib/pushable.js`) on `--to` before it makes any facts: it is refused (exit 1), writes no file, and names the workflow files that differ from the nearest branch or tag tip and says to start a new prep job at the work branch's tip, so no prep file is written for a commit the cut cannot push. It reads the checkout's own branches (remote-tracking ones, when it has any) and tags, so the checkout must hold every branch and tag (`git fetch origin --tags`, in a clone that is not shallow); a checkout that lacks the tip that holds the files refuses a commit the cut could push. A commit with no workflow files passes.
@@ -70,6 +72,21 @@ The repo's config, `.github/shipyard.yml` until the repo moves, is read at `--to
 **A repo on `shipyard.yml`** has its tag prefix and work branch set for it: the tag prefix is `v` and the work branch is the repo's default branch, both read with its `release_area` property from GitHub. A `--tag-prefix` (on `facts`, `cut` or `changelog-page`) or a `--work-branch` (on `facts` or `cut`) that disagrees is refused, exit 2, never obeyed. A repo with no config keeps its flags: the prefix and the work branch are the ones the command is given.
 
 The read-first flags, each with an id that names its PR or sign: `breaking-<sign>` for each of the detector's signs, `dependency-bump-<n>`, `update-needs-<n>`, `no-changelog-line-<n>` (a PR that ships something and has no single line), `changes-requested-<n>` (merged with a review still asking for changes) and `commit-without-pr-<sha7>`, `approval-rule-changed` (the range changes `releaseApproval`: the rule later releases use is the one the page says), and `caller-needs-<workflow>-<kind>-<name>` for each need a published workflow now raises for its callers (a major needs no answer; a minor or patch answers it with every caller checked).
+
+### The first prep, before the area is set
+
+A repo's first prep can be refused for what its move left on the work branch, and nobody sees that until the `release_area` property is set and the start has filed the job. `--area <release_area>` runs the first prep's checks before that, with the repo treated as in the area given (the property is not read, and nothing sets it):
+
+```bash
+node bin/shipyard facts --area pipelings --repo <owner>/<name> --to <work branch tip>
+```
+
+It reads the config at `--to`, reads the default branch from GitHub, and makes every check and read the first prep makes: the range (newest tag, its history), the commit's workflow files, `contains-base`, the router's files on `main`, the release branch's placer, and the facts' flags. It prints every refusal it finds (`shipyard facts: refused: ...`), not the first only, then each flag (`flag <id>: <why>`), and a last line that says `Preflight passed` or `Preflight failed`. It writes no issue, branch, comment or file: `facts.json` is written only when `--out` names it. The exit code is 0 when the first prep would pass, 1 when it would be refused, 2 when the facts could not be made (a tag not in the work branch's history, no start; the refusals found before it are printed too) or the call failed before the facts were made (a bad flag or area, a GitHub error on the repo's settings or its `main`), which prints its own error and no `Preflight` line. Two more things count as refusals here that the first prep meets later:
+
+- a PR that ships something and has no single valid `Changelog:` line (flag `no-changelog-line-<n>`), which `lint-prep` refuses as `pr-no-changelog-line` (a light repo has no prep file, so for it the flag is told and refuses nothing);
+- a CHANGELOG heading for the version a level would make (`## 1.15.0 (Unreleased)` when a minor from `v1.14.3` makes 1.15.0), which the `cut` refuses at that level ("already has a section"). `--changelog <path>` names a file other than `CHANGELOG.md`, as the cut's caller does.
+
+`--area` takes none of `--detect-only`, `--signs`, `--fixes` and `--work-branch`: it checks a first prep, never a patch. The repo's breaking-change detector runs, as it does for the prep. On a repo whose property is already set, `--area` stands in for it. Without `--area`, `facts` behaves as before, and a repo with no `release_area` is exit 2.
 
 ### The breaking-change detector
 

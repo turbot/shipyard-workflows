@@ -34,10 +34,6 @@ on:
         description: 'The kind: alpha, beta or rc.'
         type: string
         required: true
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        default: v
       tag:
         description: The tag the start step named (needs.<start job>.outputs.tag), which the build is made for.
         type: string
@@ -128,12 +124,11 @@ jobs:
           BRANCH: ${{ inputs.branch }}
           VERSION: ${{ inputs.version }}
           PRE: ${{ inputs.pre }}
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
           TAG: ${{ inputs.tag }}
           ASSETS: ${{ inputs.assets }}
           BUILD_WORKFLOW: ${{ inputs.workflow }}
           BUILD_ACTION: ${{ inputs.action }}
         run: |
-          args=(--step build --commit "$COMMIT" --branch "$BRANCH" --version "$VERSION" --pre "$PRE" --tag-prefix "$TAG_PREFIX" --tag "$TAG" "--assets=$ASSETS" "--build-workflow=$BUILD_WORKFLOW")
+          args=(--step build --commit "$COMMIT" --branch "$BRANCH" --version "$VERSION" --pre "$PRE" --tag "$TAG" "--assets=$ASSETS" "--build-workflow=$BUILD_WORKFLOW")
           [ -n "$BUILD_ACTION" ] && args+=("--build-action=$BUILD_ACTION")
           node shipyard/bin/shipyard prerelease "${args[@]}"

@@ -94,11 +94,6 @@ on:
         type: string
         required: false
         default: ''
-      tag-prefix:
-        description: The prefix of the repo's release tags.
-        type: string
-        required: false
-        default: v
       base:
         description: The branch the release PR goes into.
         type: string
@@ -157,7 +152,6 @@ jobs:
       COMMIT: ${{ inputs.commit }}
       PREP_RUN: ${{ inputs.prep-run }}
       PREP_FILE: ${{ inputs.prep-file }}
-      TAG_PREFIX: ${{ inputs.tag-prefix }}
       BASE: ${{ inputs.base }}
       CHANGELOG: ${{ inputs.changelog }}
       PROFILE: ${{ inputs.profile }}
@@ -198,7 +192,6 @@ jobs:
           fi
           if [[ -n "$PREP_RUN" && ! "$PREP_RUN" =~ ^[0-9]+$ ]]; then fail 'prep-run must be a run id (digits)'; fi
           if [[ "$PREP_FILE" == -* || "$PREP_FILE" == *..* ]]; then fail 'prep-file must be a path inside the repo'; fi
-          [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9._-]*$ ]] || fail 'tag-prefix may hold only letters, digits, dot, underscore and hyphen'
           [[ "$BASE" =~ ^[A-Za-z0-9._/-]+$ && "$BASE" != -* ]] || fail 'base must be a branch name'
           [[ "$CHANGELOG" =~ ^[A-Za-z0-9._/-]+$ && "$CHANGELOG" != -* && "$CHANGELOG" != *..* && "$CHANGELOG" != /* ]] || fail 'changelog must be a path inside the repo'
 
@@ -247,7 +240,6 @@ jobs:
       contents: read        # the commit and its tags, and the repo's settings and newest release through the API
     env:
       COMMIT: ${{ inputs.commit }}
-      TAG_PREFIX: ${{ inputs.tag-prefix }}
       PATCH: ${{ inputs.patch }}
       FIXES: ${{ inputs.fixes }}
     steps:
@@ -280,7 +272,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/signs"
           patch=()
           if [[ "$PATCH" = true ]]; then patch=(--fixes "$FIXES" --work-branch "$GITHUB_REF_NAME"); fi
-          node shipyard/bin/shipyard facts --detect-only --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --tag-prefix "$TAG_PREFIX" --dir caller --out "$RUNNER_TEMP/signs/signs.json" "${patch[@]}"
+          node shipyard/bin/shipyard facts --detect-only --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --dir caller --out "$RUNNER_TEMP/signs/signs.json" "${patch[@]}"
 
       - name: Upload the signs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -319,7 +311,6 @@ jobs:
       COMMIT: ${{ inputs.commit }}
       PREP_RUN: ${{ inputs.prep-run }}
       PREP_FILE: ${{ inputs.prep-file }}
-      TAG_PREFIX: ${{ inputs.tag-prefix }}
       BASE: ${{ inputs.base }}
       CHANGELOG: ${{ inputs.changelog }}
       PROFILE: ${{ inputs.profile }}
@@ -420,7 +411,7 @@ jobs:
           # A patch's facts list its fixes, the merge commits of the working branch this run started on.
           patch=()
           if [[ "$PATCH" = true ]]; then patch=(--fixes "$FIXES" --work-branch "$GITHUB_REF_NAME"); fi
-          node shipyard/bin/shipyard facts --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --tag-prefix "$TAG_PREFIX" --base "$BASE" --dir caller --out "$RUNNER_TEMP/release/facts.json" --signs "$RUNNER_TEMP/signs/signs.json" "${patch[@]}"
+          node shipyard/bin/shipyard facts --repo "$GITHUB_REPOSITORY" --to "$COMMIT" --base "$BASE" --dir caller --out "$RUNNER_TEMP/release/facts.json" --signs "$RUNNER_TEMP/signs/signs.json" "${patch[@]}"
 
       # Refuses a prep file made for another range, and one that fails the lint: the job stops here.
       - name: Check the prep file against the facts
@@ -455,7 +446,7 @@ jobs:
             # history (the failed ship made no tag, so nothing merged back): the cut checks it is that tip.
             fixes=()
             if [[ -n "$FIXES" ]]; then fixes=(--fixes "$FIXES"); fi
-            node shipyard/bin/shipyard cut --reship "$RESHIP" --tag-prefix "$TAG_PREFIX" --repo "$GITHUB_REPOSITORY" \
+            node shipyard/bin/shipyard cut --reship "$RESHIP" --repo "$GITHUB_REPOSITORY" \
               --dir caller --out "$RUNNER_TEMP/release/release-pr" --changelog "$CHANGELOG" "${work[@]}" "${fixes[@]}" "${shipyard[@]}" "${by[@]}"
             exit 0
           fi
