@@ -164,17 +164,23 @@ on:
       SHIPYARD_SLACK_BOT_TOKEN:
         description: The Slack app's bot token, the org secret of that name (docs/release-ask.md). The ask and the announcement read it.
         required: false
+      RELEASE_SIGNING_KEY:
+        description: The key that signs what a release publishes, from the caller's `release` environment only, named for its job and not for a kind (docs/release-apps.md, "The fixed caller's secrets"). A Terraform provider puts its GPG private key here (README, "A Terraform provider"). Only the `ship-terraform-provider` job passes it on, to the `sign` job of terraform-provider-ship.yml. Optional, so a caller on an older fixed file, which passes none, still runs.
+        required: false
+      RELEASE_SIGNING_PASSPHRASE:
+        description: The passphrase that unlocks RELEASE_SIGNING_KEY, from the caller's `release` environment only. Passed on as the key is.
+        required: false
       SHIPYARD_ORG_TOKEN:
-        description: Not read. The release check, a prerelease and a `/prepare-again` request read the approver team with a token they make from the release App key, and no org token is stored. It stays declared, optional, because the fixed caller every repo has (docs/canonical/shipyard-release.yml) still passes it, and a caller that passes an undeclared secret is refused; it goes with the next change to that caller.
+        description: Not read. The release check, a prerelease and a `/prepare-again` request read the approver team with a token they make from the release App key, and no org token is stored. The fixed caller (docs/canonical/shipyard-release.yml) no longer passes it, but a repo's copy of the older text still does, and a caller that passes an undeclared secret is refused, so it stays declared, optional, until no repo's caller passes it (#1262).
         required: false
       WEB_BUILDS_APP_PRIVATE_KEY:
-        description: The web builds App key, for a docs site's preview and publish (docs/release-apps.md). No flow of this file reads it yet.
+        description: Not read. The fixed caller no longer passes it, but a repo's copy of the older text still does, so it stays declared, optional, until no repo's caller passes it (#1262). Shipyard's own hub-release.yml reads the web builds App key from its own caller, not through this file.
         required: false
       TERRAFORM_PROVIDER_GPG_PRIVATE_KEY:
-        description: A Terraform provider's signing key, from the caller's `release` environment only (README, "A Terraform provider"). Only the `ship-terraform-provider` job passes it on, to the `sign` job of terraform-provider-ship.yml. Optional, so a caller on the older fixed file, which passes none, still runs.
+        description: The older name of RELEASE_SIGNING_KEY, which the fixed caller of 16 Dec (#1215) passes. Only the `ship-terraform-provider` job passes it on, and the `sign` job of terraform-provider-ship.yml signs with it only when RELEASE_SIGNING_KEY is empty. It stays declared, optional, until no repo's caller passes it (#1262).
         required: false
       TERRAFORM_PROVIDER_GPG_PASSPHRASE:
-        description: The passphrase of that key, from the caller's `release` environment only. Passed on as the key is.
+        description: The older name of RELEASE_SIGNING_PASSPHRASE, the passphrase of TERRAFORM_PROVIDER_GPG_PRIVATE_KEY. Passed on as that key is, and kept as long.
         required: false
 
 permissions: {}
@@ -1318,7 +1324,8 @@ jobs:
   # environment and no key, and checks its files carry the Registry's names; its `sign` job, which checks out nothing and runs none of
   # the repo's code, enters the `release` environment and signs the SHA256SUMS with the provider's key, and the tag job attaches every
   # file with the signature. Only a Terraform provider's push runs it (the route job's `ship-kind`), and it is the only job here that
-  # is passed the two signing secrets. As its sign job is in `release`, it carries the tag job's actor check.
+  # is passed the signing secrets: RELEASE_SIGNING_KEY and its passphrase, and the older Terraform names its sign job falls back to
+  # while a repo's caller still passes them (#1262). As its sign job is in `release`, it carries the tag job's actor check.
   ship-terraform-provider:
     name: ship
     needs: route
@@ -1335,6 +1342,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/terraform-provider-ship.yml
     secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+      RELEASE_SIGNING_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_PASSPHRASE }}
       TERRAFORM_PROVIDER_GPG_PRIVATE_KEY: ${{ secrets.TERRAFORM_PROVIDER_GPG_PRIVATE_KEY }}
       TERRAFORM_PROVIDER_GPG_PASSPHRASE: ${{ secrets.TERRAFORM_PROVIDER_GPG_PASSPHRASE }}
 

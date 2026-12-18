@@ -14,7 +14,9 @@
 #
 # The `build` job runs the repo's code (its goreleaser file and hooks) with a read-only token, no environment, no key and no OIDC
 # token. The `sign` job holds the signing key, which lives only in the repo's `release` environment and reaches this workflow only
-# because the fixed caller passes it by name (docs/release-apps.md); it is the one job that reads the two secrets. It checks out
+# because the fixed caller passes it by name (docs/release-apps.md): RELEASE_SIGNING_KEY and RELEASE_SIGNING_PASSPHRASE, or, while a
+# repo's caller still holds the 16 Dec text (#1262), the older TERRAFORM_PROVIDER_GPG_PRIVATE_KEY and its passphrase, which it signs
+# with only when RELEASE_SIGNING_KEY is empty. It is the one job that reads the signing secrets. It checks out
 # nothing, runs none of the repo's code and no action but the download and upload of this run's artifacts, restores no cache, and
 # uses the runner's own gpg: it checks the SHA256SUMS lists exactly the files `build` uploaded, with their hashes, imports the key into
 # a GNUPGHOME of its own, makes a binary detached signature, verifies it and deletes the GNUPGHOME. goreleaser is one exact version,
@@ -43,11 +45,17 @@ on:
         type: string
         default: release-assets
     secrets:
-      TERRAFORM_PROVIDER_GPG_PRIVATE_KEY:
+      RELEASE_SIGNING_KEY:
         description: The provider's GPG signing key, ASCII-armored, from the repo's `release` environment only (README, "A Terraform provider"). Only the `sign` job reads it.
         required: false
-      TERRAFORM_PROVIDER_GPG_PASSPHRASE:
+      RELEASE_SIGNING_PASSPHRASE:
         description: The passphrase of that key, from the repo's `release` environment only. Only the `sign` job reads it.
+        required: false
+      TERRAFORM_PROVIDER_GPG_PRIVATE_KEY:
+        description: The older name of RELEASE_SIGNING_KEY (#1262). The `sign` job signs with it, and its passphrase, only when RELEASE_SIGNING_KEY is empty.
+        required: false
+      TERRAFORM_PROVIDER_GPG_PASSPHRASE:
+        description: The older name of RELEASE_SIGNING_PASSPHRASE, read with TERRAFORM_PROVIDER_GPG_PRIVATE_KEY.
         required: false
     outputs:
       release:
@@ -295,17 +303,33 @@ jobs:
           echo "sums=$sums" >> "$GITHUB_ENV"
 
       # The key is imported into a GNUPGHOME of this step's own, used once and deleted, whatever the step comes to. The signature is
-      # binary (no --armor), as the Registry reads it, and is verified before it is kept.
+      # binary (no --armor), as the Registry reads it, and is verified before it is kept. The key and its passphrase are taken as a
+      # pair: RELEASE_SIGNING_KEY with RELEASE_SIGNING_PASSPHRASE when the key is set, else the older Terraform pair, which a repo
+      # whose caller holds the 16 Dec text passes (#1262). A new key is never unlocked with the older passphrase.
       - name: Sign the SHA256SUMS
         shell: bash
         env:
-          GPG_PRIVATE_KEY: ${{ secrets.TERRAFORM_PROVIDER_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.TERRAFORM_PROVIDER_GPG_PASSPHRASE }}
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_PASSPHRASE }}
+          OLDER_KEY: ${{ secrets.TERRAFORM_PROVIDER_GPG_PRIVATE_KEY }}
+          OLDER_PASSPHRASE: ${{ secrets.TERRAFORM_PROVIDER_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
           fail() { echo "::error title=Terraform provider ship::$1. Nothing was signed"; exit 1; }
-          [ -n "$GPG_PRIVATE_KEY" ] || fail 'the release environment holds no TERRAFORM_PROVIDER_GPG_PRIVATE_KEY, or the fixed shipyard-release.yml does not pass it (README, "A Terraform provider")'
-          [ -n "$GPG_PASSPHRASE" ] || fail 'the release environment holds no TERRAFORM_PROVIDER_GPG_PASSPHRASE, or the fixed shipyard-release.yml does not pass it'
+          if [ -n "$SIGNING_KEY" ]; then
+            names='RELEASE_SIGNING_KEY'
+            GPG_PRIVATE_KEY="$SIGNING_KEY"
+            GPG_PASSPHRASE="$SIGNING_PASSPHRASE"
+            [ -n "$GPG_PASSPHRASE" ] || fail 'the release environment holds RELEASE_SIGNING_KEY but no RELEASE_SIGNING_PASSPHRASE, or the fixed shipyard-release.yml does not pass it'
+          elif [ -n "$OLDER_KEY" ]; then
+            names='TERRAFORM_PROVIDER_GPG_PRIVATE_KEY (the older name)'
+            GPG_PRIVATE_KEY="$OLDER_KEY"
+            GPG_PASSPHRASE="$OLDER_PASSPHRASE"
+            [ -n "$GPG_PASSPHRASE" ] || fail 'the release environment holds TERRAFORM_PROVIDER_GPG_PRIVATE_KEY but no TERRAFORM_PROVIDER_GPG_PASSPHRASE: set RELEASE_SIGNING_KEY and RELEASE_SIGNING_PASSPHRASE instead (README, "A Terraform provider")'
+          else
+            fail 'the release environment holds no RELEASE_SIGNING_KEY, or the fixed shipyard-release.yml does not pass it (README, "A Terraform provider")'
+          fi
+          unset SIGNING_KEY SIGNING_PASSPHRASE OLDER_KEY OLDER_PASSPHRASE
           GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/gnupg.XXXXXX")"
           export GNUPGHOME
           trap 'gpgconf --kill all > /dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT
@@ -320,7 +344,7 @@ jobs:
             --local-user "$fpr" --output "$sums.sig" --detach-sign "$sums" || fail 'gpg could not sign the SHA256SUMS'
           gpg --batch --no-tty --status-fd 1 --verify "$sums.sig" "$sums" > "$RUNNER_TEMP/verify.status" 2> /dev/null || fail 'the signature does not verify'
           grep -q "^\[GNUPG:\] VALIDSIG $fpr " "$RUNNER_TEMP/verify.status" || fail 'the signature is not by the signing key'
-          echo "Signed $sums with the key $fpr."
+          echo "Signed $sums with the key $fpr, from $names."
 
       # Every file the Release carries: the zips, the manifest, the SHA256SUMS and its signature.
       - name: Upload the signed files
